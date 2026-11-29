@@ -235,7 +235,9 @@ app.delete('/mcp', (_req, res) => {
 
 // ---- Supabase Auth endpoints ----
 function authErrorResponse(error, flow) {
-  if (error.code === 'email_not_confirmed') return { status: 403, message: 'Confirm your email address before signing in.' };
+  if (error.code === 'email_not_confirmed' || /email.*not confirmed/i.test(error.message || '')) {
+    return { status: 403, message: 'Confirm your email address before signing in. Check your inbox for the confirmation link.' };
+  }
   if (error.status === 429) return { status: 429, message: 'Too many attempts. Please wait and try again.' };
   if (flow === 'login' && [400, 401].includes(error.status)) {
     return { status: 401, message: 'Invalid email or password.' };
@@ -425,7 +427,7 @@ app.post('/login', authRateLimiter, async (req, res) => {
   const { email, password } = req.body || {};
   const next = safeNextPath(req.body?.next);
   try {
-    const session = await auth.signIn(email, password);
+    const session = await auth.signIn(typeof email === 'string' ? email.trim().toLowerCase() : email, password);
     auth.setSessionCookies(res, session);
     return res.redirect(next);
   } catch (error) {
