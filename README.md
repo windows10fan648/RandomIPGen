@@ -75,15 +75,20 @@ curl -X POST https://randomipgen.duckdns.org/api/generate \
   -d '{"version":"ipv6","count":3}'
 ```
 
+## Supabase Auth and account storage
+
+Registration and sign-in use Supabase Auth with email and password. Account preferences, IP history, and server-managed OAuth records are stored in Supabase; row-level security protects user-owned tables, while OAuth credentials stay server-side.
+
+The runtime requires `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and the server-only `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`). In v0, these are supplied by the connected Supabase integration. `NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL` is optional and is used for the email-confirmation callback in v0 previews. Never expose the service-role key to browser code.
+
+Email confirmation may be required by the Supabase project. New users should follow the confirmation link before signing in. This changes the app's runtime storage; it does not copy existing TiDB rows. Existing TiDB password hashes are not imported because Supabase Auth cannot verify the app's previous custom hashes, so existing users need to register again and historical preferences/IP history must be exported separately if they need to be retained.
+
 ## Vercel deployment
 
 1. Push the repository to GitHub.
-2. Import the repository into Vercel.
-3. Vercel detects the Express application via `server.js`.
-4. Deploy the website.
-5. Access the deployed application and API at the provided URL.
-
-No additional environment variables are required for normal operation.
+2. Import the repository into Vercel and connect the Supabase integration.
+3. Ensure the Supabase Auth redirect allowlist includes the app's `/auth/callback` URL and the v0 preview redirect URL when testing previews.
+4. Deploy the website and access the application and API at its provided URL.
 
 ## MCP server
 
@@ -104,6 +109,7 @@ It listens on `http://localhost:3001/mcp` by default and exposes `generate_ips` 
 - Added "Copied!" feedback and About link theming.
 - Added MCP server (Streamable HTTP) for LLM tool access.
 - Added MCP tools: list_ranges, ip_info, generate_with_ports, generate_in_cidr, bulk_validate.
+- Migrated account sign-in, preferences, IP history, and OAuth persistence from TiDB to Supabase.
 - Added dark/light theme toggle with Lucide icons and persisted preference.
 - Added security headers, SEO metadata, robots.txt, sitemap.xml.
 - Added integration tests and localStorage persistence.

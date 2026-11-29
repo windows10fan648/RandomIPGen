@@ -1,15 +1,14 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { generateAddresses, isValidVersion, isValidCount, isValidRange, allowedRanges } from './generator.js';
 import { handleMcpRequest } from './mcp.js';
-import { initDb, isDbEnabled, q } from './db.js';
+import { isDbEnabled } from './db.js';
 import * as auth from './auth.js';
 
 dotenv.config();
-
-initDb().catch((e) => console.error('DB init failed:', e.message));
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -43,6 +42,27 @@ function rateLimiter(req, res, next) {
   }
   next();
 }
+
+const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler(req, res) {
+    res.set('Cache-Control', 'no-store');
+    const message = 'Too many authentication attempts. Please wait before trying again.';
+    if (req.originalUrl.startsWith('/api/auth/')) {
+      return res.status(429).json({ success: false, error: message });
+    }
+    return res.status(429).render(req.path === '/register' ? 'register' : 'login', {
+      title: req.path === '/register' ? 'Register - RandomIPGen' : 'Login - RandomIPGen',
+      device: 'desktop',
+      next: safeNextPath(req.body?.next),
+      confirmation: false,
+      error: message,
+    });
+  },
+});
 
 // Periodic cleanup to avoid unbounded memory growth
 setInterval(() => {
@@ -213,55 +233,120 @@ app.delete('/mcp', (_req, res) => {
   res.status(204).end();
 });
 
-// ---- Auth REST endpoints ----
-app.post('/api/auth/register', async (req, res) => {
+// ---- Supabase Auth endpoints ----
+function authErrorResponse(error, flow) {
+  if (error.code === 'email_not_confirmed') return { status: 403, message: 'Confirm your email address before signing in.' };
+  if (error.status === 429) return { status: 429, message: 'Too many attempts. Please wait and try again.' };
+  if (flow === 'login' && [400, 401].includes(error.status)) {
+    return { status: 401, message: 'Invalid email or password.' };
+  }
+  if (error.code === 'weak_password' || /password.*(characters|length|weak)/i.test(error.message || '')) {
+    return { status: 400, message: 'Choose a stronger password with at least 8 characters.' };
+  }
+  if (error.code === 'invalid_email' || error.code === 'email_address_invalid') {
+    return { status: 400, message: 'Enter a valid email address.' };
+  }
+  console.error('Supabase Auth request failed:', error.status || 'unknown', error.code || 'unexpected');
+  return { status: 500, message: 'Authentication is temporarily unavailable. Please try again.' };
+}
+
+function validSignup({ username, email, password }) {
+  return typeof username === 'string' && /^[a-zA-Z0-9_.-]{2,32}$/.test(username.trim()) &&
+    typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) &&
+    typeof password === 'string' && password.length >= 8 && password.length <= 128;
+}
+
+function authRedirectUrl(req) {
+  return process.env.NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL || `${baseUrl(req)}/auth/callback`;
+}
+
+app.post('/api/auth/register', authRateLimiter, async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Database not configured' });
+  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Supabase Auth is not configured.' });
   const { username, email, password } = req.body || {};
-  if (!username || !password) return res.status(400).json({ success: false, error: 'username and password required' });
-  try {
-    const existing = await auth.findUserByUsername(username);
-    if (existing) return res.status(409).json({ success: false, error: 'Username taken' });
-    const id = await auth.createUser(username, email, password);
-    const token = auth.signSession(id);
-    auth.setSessionCookie(res, token);
-    return res.status(201).json({ success: true, user: { id, username, email } });
-  } catch (e) {
-    return res.status(500).json({ success: false, error: e.message });
+  if (!validSignup({ username, email, password })) {
+    return res.status(400).json({ success: false, error: 'Enter a 2–32 character username, a valid email, and a password of at least 8 characters.' });
   }
-});
-
-app.post('/api/auth/login', async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Database not configured' });
-  const { username, password } = req.body || {};
   try {
-    const u = await auth.findUserByUsername(username);
-    if (!u || !auth.verifyPassword(password, u.password_hash)) {
-      return res.status(401).json({ success: false, error: 'Invalid credentials' });
+    const result = await auth.signUp(email.trim().toLowerCase(), password, username.trim(), authRedirectUrl(req));
+    if (result.access_token && result.refresh_token) {
+      auth.setSessionCookies(res, result);
+      return res.status(201).json({ success: true, user: auth.toPublicUser(result.user) });
     }
-    const token = auth.signSession(u.id);
-    auth.setSessionCookie(res, token);
-    return res.status(200).json({ success: true, user: { id: u.id, username: u.username, email: u.email } });
-  } catch (e) {
-    return res.status(500).json({ success: false, error: e.message });
+    return res.status(202).json({ success: true, requiresEmailConfirmation: true });
+  } catch (error) {
+    const friendly = authErrorResponse(error, 'register');
+    return res.status(friendly.status).json({ success: false, error: friendly.message });
   }
 });
 
-app.post('/api/auth/logout', (_req, res) => {
-  auth.clearSessionCookie(res);
-  res.status(200).json({ success: true });
+app.post('/api/auth/login', authRateLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Supabase Auth is not configured.' });
+  const { email, password } = req.body || {};
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    return res.status(400).json({ success: false, error: 'Email and password are required.' });
+  }
+  try {
+    const session = await auth.signIn(email.trim().toLowerCase(), password);
+    auth.setSessionCookies(res, session);
+    return res.status(200).json({ success: true, user: auth.toPublicUser(session.user) });
+  } catch (error) {
+    const friendly = authErrorResponse(error, 'login');
+    return res.status(friendly.status).json({ success: false, error: friendly.message });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const cookies = auth.parseCookies(req);
+  if (cookies.session) await auth.signOut(cookies.session).catch(() => {});
+  auth.clearSessionCookies(res);
+  res.set('Cache-Control', 'no-store').status(200).json({ success: true });
 });
 
 app.get('/api/auth/me', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Database not configured' });
-  const cookies = auth.parseCookies(req);
-  const uid = auth.verifySession(cookies.session);
-  if (!uid) return res.status(401).json({ success: false, error: 'Not authenticated' });
-  const u = await auth.findUserById(uid);
-  if (!u) return res.status(401).json({ success: false, error: 'Not authenticated' });
-  return res.status(200).json({ success: true, user: u });
+  if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Supabase Auth is not configured.' });
+  const user = await auth.getCurrentUser(req, res);
+  if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+  return res.status(200).json({ success: true, user: auth.toPublicUser(user) });
+});
+
+app.post('/api/auth/callback-session', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { access_token: accessToken, refresh_token: refreshToken } = req.body || {};
+  if (typeof accessToken !== 'string' || typeof refreshToken !== 'string') {
+    return res.status(400).json({ success: false, error: 'Invalid auth callback.' });
+  }
+  try {
+    const user = await auth.getAuthUser(accessToken);
+    auth.setSessionCookies(res, { access_token: accessToken, refresh_token: refreshToken, expires_in: 3600 });
+    return res.status(200).json({ success: true, user: auth.toPublicUser(user) });
+  } catch {
+    return res.status(401).json({ success: false, error: 'Auth callback could not be verified.' });
+  }
+});
+
+app.get('/auth/callback', (_req, res) => {
+  res.set('Cache-Control', 'no-store').type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirming email</title><body><main><h1>Confirming your email…</h1><p id="message" role="status">Please wait.</p></main><script>
+    (async () => {
+      const message = document.getElementById('message');
+      const values = new URLSearchParams(location.hash.slice(1));
+      const accessToken = values.get('access_token');
+      const refreshToken = values.get('refresh_token');
+      if (!accessToken || !refreshToken) {
+        message.textContent = 'Email confirmation finished. You can now sign in.';
+        return;
+      }
+      try {
+        const response = await fetch('/api/auth/callback-session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access_token: accessToken, refresh_token: refreshToken }) });
+        if (!response.ok) throw new Error();
+        location.replace('/');
+      } catch {
+        message.textContent = 'We could not complete sign-in. Please return to the login page and sign in.';
+      }
+    })();
+  </script></body></html>`);
 });
 
 function baseUrl(req) {
@@ -300,7 +385,7 @@ app.get('/.well-known/oauth-authorization-server', (req, res) => {
 
 app.post('/oauth/register', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!isDbEnabled()) return res.status(503).json({ error: 'Database not configured' });
+  if (!isDbEnabled()) return res.status(503).json({ error: 'Supabase is not configured' });
   const redirectUris = (req.body && req.body.redirect_uris) || [];
   try {
     const client = await auth.createOauthClient(redirectUris);
@@ -317,116 +402,154 @@ app.post('/oauth/register', async (req, res) => {
   }
 });
 
-// login page for oauth
+// Login and registration pages
+function safeNextPath(value) {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : '/';
+}
+
 app.get('/login', (req, res) => {
-  res.render('login', { title: 'Login - RandomIPGen', device: 'desktop', next: req.query.next || '/' });
+  res.render('login', {
+    title: 'Login - RandomIPGen',
+    device: 'desktop',
+    next: safeNextPath(req.query.next),
+    confirmation: req.query.confirmation === '1',
+    error: req.query.error || '',
+  });
 });
 
 app.get('/register', (req, res) => {
-  res.render('register', { title: 'Register - RandomIPGen', device: 'desktop', next: req.query.next || '/' });
+  res.render('register', { title: 'Register - RandomIPGen', device: 'desktop', next: safeNextPath(req.query.next) });
 });
 
-app.post('/login', express.urlencoded({ extended: true }), async (req, res) => {
-  const { username, password, next } = req.body || {};
-  const u = await auth.findUserByUsername(username).catch(() => null);
-  if (!u || !auth.verifyPassword(password, u.password_hash)) {
-    return res.status(401).send('Invalid credentials');
-  }
-  const token = auth.signSession(u.id);
-  auth.setSessionCookie(res, token);
-  res.redirect(next || '/');
-});
-
-app.post('/register', express.urlencoded({ extended: true }), async (req, res) => {
-  const { username, email, password, next } = req.body || {};
+app.post('/login', authRateLimiter, async (req, res) => {
+  const { email, password } = req.body || {};
+  const next = safeNextPath(req.body?.next);
   try {
-    await auth.createUser(username, email, password);
-    const u = await auth.findUserByUsername(username);
-    const token = auth.signSession(u.id);
-    auth.setSessionCookie(res, token);
-    res.redirect(next || '/');
-  } catch (e) {
-    res.status(400).send(e.message);
+    const session = await auth.signIn(email, password);
+    auth.setSessionCookies(res, session);
+    return res.redirect(next);
+  } catch (error) {
+    const friendly = authErrorResponse(error, 'login');
+    return res.status(friendly.status).render('login', {
+      title: 'Login - RandomIPGen', device: 'desktop', next,
+      confirmation: false, error: friendly.message,
+    });
+  }
+});
+
+app.post('/register', authRateLimiter, async (req, res) => {
+  const { username, email, password } = req.body || {};
+  const next = safeNextPath(req.body?.next);
+  if (!validSignup({ username, email, password })) {
+    return res.status(400).render('register', {
+      title: 'Register - RandomIPGen', device: 'desktop', next,
+      error: 'Enter a 2–32 character username, a valid email, and a password of at least 8 characters.',
+    });
+  }
+  try {
+    const result = await auth.signUp(email.trim().toLowerCase(), password, username.trim(), authRedirectUrl(req));
+    if (result.access_token && result.refresh_token) {
+      auth.setSessionCookies(res, result);
+      return res.redirect(next);
+    }
+    return res.redirect(`/login?confirmation=1&next=${encodeURIComponent(next)}`);
+  } catch (error) {
+    const friendly = authErrorResponse(error, 'register');
+    return res.status(friendly.status).render('register', {
+      title: 'Register - RandomIPGen', device: 'desktop', next, error: friendly.message,
+    });
   }
 });
 
 app.get('/oauth/authorize', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!isDbEnabled()) return res.status(503).send('Database not configured');
+  if (!isDbEnabled()) return res.status(503).send('Supabase is not configured');
   const { response_type, client_id, redirect_uri, code_challenge, code_challenge_method, state, scope, resource } = req.query;
-  if (response_type !== 'code') return res.status(400).send('unsupported response_type');
-  const client = await auth.findOauthClient(client_id);
-  if (!client) return res.status(400).send('unknown client_id');
-  const cookies = auth.parseCookies(req);
-  const uid = auth.verifySession(cookies.session);
-  if (!uid) {
-    const next = req.originalUrl;
-    return res.redirect('/login?next=' + encodeURIComponent(next));
+  if (response_type !== 'code' || typeof client_id !== 'string' || typeof redirect_uri !== 'string') {
+    return res.status(400).send('invalid_request');
   }
-  // auto-approve
-  const code = auth.randomToken(32);
-  const expires = new Date(Date.now() + 10 * 60 * 1000);
-  await q(
-    'INSERT INTO oauth_codes (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, resource, expires_at) VALUES (?,?,?,?,?,?,?,?,?)',
-    [code, client_id, uid, redirect_uri, code_challenge, code_challenge_method || 'S256', scope, resource, expires]
-  );
-  const url = new URL(redirect_uri);
-  url.searchParams.set('code', code);
-  if (state) url.searchParams.set('state', state);
-  res.redirect(url.toString());
+  try {
+    const client = await auth.findOauthClient(client_id);
+    if (!client) return res.status(400).send('unknown_client');
+    if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.includes(redirect_uri)) {
+      return res.status(400).send('invalid_redirect_uri');
+    }
+    const user = await auth.getCurrentUser(req, res);
+    if (!user) return res.redirect('/login?next=' + encodeURIComponent(safeNextPath(req.originalUrl)));
+    const code = auth.randomToken(32);
+    await auth.createOauthCode({
+      code,
+      client_id,
+      user_id: user.id,
+      redirect_uri,
+      code_challenge: typeof code_challenge === 'string' ? code_challenge : null,
+      code_challenge_method: typeof code_challenge_method === 'string' ? code_challenge_method : 'S256',
+      scope: typeof scope === 'string' ? scope : null,
+      resource: typeof resource === 'string' ? resource : null,
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    });
+    const destination = new URL(redirect_uri);
+    destination.searchParams.set('code', code);
+    if (typeof state === 'string') destination.searchParams.set('state', state);
+    return res.redirect(destination.toString());
+  } catch (error) {
+    console.error('OAuth authorization failed:', error.message);
+    return res.status(500).send('authorization_error');
+  }
 });
 
 app.post('/oauth/token', express.urlencoded({ extended: true }), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.set('Content-Type', 'application/json');
-  if (!isDbEnabled()) return res.status(503).json({ error: 'Database not configured' });
+  if (!isDbEnabled()) return res.status(503).json({ error: 'server_error' });
   const { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token, resource } = req.body || {};
-  if (grant_type === 'authorization_code') {
-    const rows = await q('SELECT * FROM oauth_codes WHERE code = ? AND used = 0', [code]);
-    const c = rows[0];
-    if (!c) return res.status(400).json({ error: 'invalid_grant' });
-    if (new Date(c.expires_at).getTime() < Date.now()) return res.status(400).json({ error: 'invalid_grant' });
-    if (c.redirect_uri && redirect_uri && c.redirect_uri !== redirect_uri) return res.status(400).json({ error: 'invalid_grant' });
-    if (c.client_id !== client_id) return res.status(400).json({ error: 'invalid_client' });
-    if (!auth.pkceVerify(code_verifier, c.code_challenge, c.code_challenge_method)) return res.status(400).json({ error: 'invalid_grant' });
-    // mark used
-    await q('UPDATE oauth_codes SET used = 1 WHERE code = ?', [code]);
-    const accessToken = auth.randomToken(32);
-    const refreshToken = auth.randomToken(32);
-    const expires = new Date(Date.now() + 60 * 60 * 1000);
-    await q(
-      'INSERT INTO oauth_tokens (access_token, refresh_token, client_id, user_id, scope, resource, expires_at) VALUES (?,?,?,?,?,?,?)',
-      [accessToken, refreshToken, client_id, c.user_id, c.scope, resource || c.resource, expires]
-    );
-    return res.status(200).json({
-      access_token: accessToken,
-      token_type: 'Bearer',
-      expires_in: 3600,
-      refresh_token: refreshToken,
-      scope: c.scope,
-    });
+  try {
+    if (grant_type === 'authorization_code') {
+      const record = await auth.findOauthCode(code);
+      if (!record || new Date(record.expires_at).getTime() < Date.now()) return res.status(400).json({ error: 'invalid_grant' });
+      if (record.redirect_uri !== redirect_uri) return res.status(400).json({ error: 'invalid_grant' });
+      if (record.client_id !== client_id) return res.status(400).json({ error: 'invalid_client' });
+      if (!auth.pkceVerify(code_verifier, record.code_challenge, record.code_challenge_method)) return res.status(400).json({ error: 'invalid_grant' });
+      const consumed = await auth.consumeOauthCode(code);
+      if (!consumed) return res.status(400).json({ error: 'invalid_grant' });
+      const accessToken = auth.randomToken(32);
+      const refreshToken = auth.randomToken(32);
+      await auth.createOauthToken({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        client_id,
+        user_id: record.user_id,
+        scope: record.scope,
+        resource: resource || record.resource,
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        refresh_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+      return res.status(200).json({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, refresh_token: refreshToken, scope: record.scope });
+    }
+    if (grant_type === 'refresh_token') {
+      const record = await auth.findOauthTokenByRefreshToken(refresh_token);
+      if (!record || new Date(record.refresh_expires_at).getTime() < Date.now()) return res.status(400).json({ error: 'invalid_grant' });
+      const removed = await auth.deleteOauthTokenByRefreshToken(refresh_token);
+      if (!removed) return res.status(400).json({ error: 'invalid_grant' });
+      const accessToken = auth.randomToken(32);
+      const newRefreshToken = auth.randomToken(32);
+      await auth.createOauthToken({
+        access_token: accessToken,
+        refresh_token: newRefreshToken,
+        client_id: record.client_id,
+        user_id: record.user_id,
+        scope: record.scope,
+        resource: record.resource,
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        refresh_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+      return res.status(200).json({ access_token: accessToken, token_type: 'Bearer', expires_in: 3600, refresh_token: newRefreshToken, scope: record.scope });
+    }
+    return res.status(400).json({ error: 'unsupported_grant_type' });
+  } catch (error) {
+    console.error('OAuth token request failed:', error.message);
+    return res.status(500).json({ error: 'server_error' });
   }
-  if (grant_type === 'refresh_token') {
-    const rows = await q('SELECT * FROM oauth_tokens WHERE refresh_token = ?', [refresh_token]);
-    const t = rows[0];
-    if (!t) return res.status(400).json({ error: 'invalid_grant' });
-    const accessToken = auth.randomToken(32);
-    const newRefresh = auth.randomToken(32);
-    const expires = new Date(Date.now() + 60 * 60 * 1000);
-    await q('DELETE FROM oauth_tokens WHERE refresh_token = ?', [refresh_token]);
-    await q(
-      'INSERT INTO oauth_tokens (access_token, refresh_token, client_id, user_id, scope, resource, expires_at) VALUES (?,?,?,?,?,?,?)',
-      [accessToken, newRefresh, t.client_id, t.user_id, t.scope, t.resource, expires]
-    );
-    return res.status(200).json({
-      access_token: accessToken,
-      token_type: 'Bearer',
-      expires_in: 3600,
-      refresh_token: newRefresh,
-      scope: t.scope,
-    });
-  }
-  return res.status(400).json({ error: 'unsupported_grant_type' });
 });
 
 // 404

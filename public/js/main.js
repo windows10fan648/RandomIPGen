@@ -9,8 +9,6 @@
   const historyBox = document.getElementById('history');
   const historyList = document.getElementById('historyList');
   const generateBtn = document.getElementById('generateBtn');
-  const spinner = generateBtn.querySelector('.spinner');
-  const btnText = generateBtn.querySelector('.btn-text');
   const resultsList = document.getElementById('resultsList');
   const emptyState = document.getElementById('emptyState');
   const globalControls = document.getElementById('globalControls');
@@ -46,6 +44,8 @@
     return;
   }
 
+  const spinner = generateBtn.querySelector('.spinner');
+  const btnText = generateBtn.querySelector('.btn-text');
   const RANGES = {
     ipv4: ['any', 'private', 'public', 'loopback', 'link-local', 'multicast'],
     ipv6: ['any', 'global', 'unique-local', 'link-local', 'multicast'],

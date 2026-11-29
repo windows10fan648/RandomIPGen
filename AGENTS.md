@@ -17,8 +17,8 @@
 ## Constraints & Rules
 
 - **NO NEW DEPENDENCIES**: Use only packages already in `package.json`. Do not install React, Vite, Tailwind, or other frameworks.
-- **NO DATABASES**: Stateless utility.
-- **NO AUTHENTICATION**: No logins, JWT, or sessions.
+- **SUPABASE ONLY**: Use Supabase Auth and the Supabase account tables for authentication and account persistence. Do not use TiDB/MySQL or reintroduce `mysql2`.
+- **AUTHENTICATION**: Use Supabase Auth only; do not add custom password hashing or application-issued browser session tokens. Keep service-role credentials server-side.
 - **NO CREDIT SYSTEMS**: Rely solely on the Express rate limiter.
 - **FORMATTING**: IPv4 ports use a single colon (`192.168.1.1:8080`). IPv6 ports must use brackets (`[2001:db8::1]:8080`) once enabled.
 - **IPV6 PORTS**: IPv6 ports use bracket formatting (`[addr]:port`). Checkbox enabled for both versions.

@@ -1,114 +1,125 @@
-import mysql from 'mysql2/promise';
-import dotenv from 'dotenv';
+function supabaseUrl() {
+  return (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
+}
 
-dotenv.config();
+function supabaseAnonKey() {
+  return process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || '';
+}
 
-const host = process.env.DB_HOST || process.env.TIDB_HOST || process.env.MYSQL_HOST;
-const port = process.env.DB_PORT || process.env.TIDB_PORT || process.env.MYSQL_PORT || 3306;
-const user = process.env.DB_USERNAME || process.env.TIDB_USERNAME || process.env.MYSQL_USER || process.env.DB_USER;
-const password = process.env.DB_PASSWORD || process.env.TIDB_PASSWORD || process.env.MYSQL_PASSWORD || process.env.DB_PASS || '';
-const database = process.env.DB_DATABASE || process.env.TIDB_DATABASE || process.env.MYSQL_DATABASE || 'randomipgen';
-const sslEnabled = (process.env.DB_SSL || process.env.TIDB_SSL || '').toLowerCase() === 'true' || /tidb/i.test(host || '');
-
-let pool = null;
+function supabaseServiceKey() {
+  return process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '';
+}
 
 export function isDbEnabled() {
-  return Boolean(host && user);
+  return Boolean(supabaseUrl() && supabaseAnonKey() && supabaseServiceKey());
 }
 
-export async function initDb() {
-  if (!isDbEnabled()) {
-    console.warn('DB not configured; account features disabled.');
-    return null;
-  }
-  pool = mysql.createPool({
-    host,
-    port: Number(port),
-    user,
-    password,
-    database,
-    waitForConnections: true,
-    connectionLimit: 5,
-    ssl: sslEnabled ? { rejectUnauthorized: true } : undefined,
+function assertConfigured() {
+  if (!isDbEnabled()) throw new Error('Supabase is not configured for server-side account storage.');
+}
+
+async function request(path, { method = 'GET', query = {}, body, admin = false, accessToken, prefer } = {}) {
+  assertConfigured();
+  const key = admin ? supabaseServiceKey() : supabaseAnonKey();
+  const url = new URL(`${supabaseUrl()}${path}`);
+  Object.entries(query).forEach(([name, value]) => {
+    if (value !== undefined && value !== null) url.searchParams.set(name, String(value));
   });
-  // create database if missing (best effort), non-blocking
-  (async () => {
-    try {
-      const conn = await mysql.createConnection({ host, port: Number(port), user, password, ssl: sslEnabled ? { rejectUnauthorized: true } : undefined });
-      await conn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
-      await conn.end();
-    } catch (e) {
-      // ignore
-    }
-  })().catch(() => {});
-
-  // schema creation in background so import doesn't block (e.g. tests)
-  (async () => {
-    const stmts = [
-      `CREATE TABLE IF NOT EXISTS users (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        username VARCHAR(64) UNIQUE NOT NULL,
-        email VARCHAR(255) UNIQUE,
-        password_hash VARCHAR(255) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )`,
-      `CREATE TABLE IF NOT EXISTS oauth_clients (
-        client_id VARCHAR(64) PRIMARY KEY,
-        client_secret VARCHAR(255),
-        redirect_uris JSON,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )`,
-      `CREATE TABLE IF NOT EXISTS oauth_codes (
-        code VARCHAR(128) PRIMARY KEY,
-        client_id VARCHAR(64) NOT NULL,
-        user_id INT NOT NULL,
-        redirect_uri VARCHAR(512),
-        code_challenge VARCHAR(255),
-        code_challenge_method VARCHAR(16),
-        scope VARCHAR(255),
-        resource VARCHAR(512),
-        expires_at DATETIME NOT NULL,
-        used TINYINT DEFAULT 0
-      )`,
-      `CREATE TABLE IF NOT EXISTS oauth_tokens (
-        access_token VARCHAR(255) PRIMARY KEY,
-        refresh_token VARCHAR(255),
-        client_id VARCHAR(64),
-        user_id INT NOT NULL,
-        scope VARCHAR(255),
-        resource VARCHAR(512),
-        expires_at DATETIME NOT NULL
-      )`,
-      `CREATE TABLE IF NOT EXISTS ip_history (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        user_id INT NOT NULL,
-        version VARCHAR(8),
-        range_name VARCHAR(64),
-        addresses JSON,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )`,
-      `CREATE TABLE IF NOT EXISTS user_preferences (
-        user_id INT PRIMARY KEY,
-        theme VARCHAR(16),
-        default_version VARCHAR(8),
-        default_range VARCHAR(64),
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-      )`,
-    ];
-    for (const s of stmts) {
-      try { await pool.query(s); } catch (e) { console.error('Schema error:', e.message); }
-    }
-  })().catch(() => {});
-
-  return pool;
+  const headers = {
+    apikey: key,
+    Authorization: `Bearer ${admin ? supabaseServiceKey() : (accessToken || supabaseAnonKey())}`,
+  };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (prefer) headers.Prefer = prefer;
+  const response = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!response.ok) {
+    const error = new Error(data?.message || data?.error_description || data?.details || `Supabase request failed (${response.status}).`);
+    error.status = response.status;
+    error.code = data?.code || data?.error;
+    throw error;
+  }
+  return data;
 }
 
-export function getPool() {
-  return pool;
+export function selectRows(table, query = {}, options = {}) {
+  return request(`/rest/v1/${table}`, { query: { select: '*', ...query }, ...options });
 }
 
-export async function q(sql, params = []) {
-  if (!pool) throw new Error('Database not configured');
-  const [rows] = await pool.execute(sql, params);
-  return rows;
+export function insertRow(table, body, options = {}) {
+  return request(`/rest/v1/${table}`, { method: 'POST', body, prefer: 'return=representation', ...options });
+}
+
+export function updateRows(table, query, body, options = {}) {
+  return request(`/rest/v1/${table}`, { method: 'PATCH', query, body, prefer: 'return=representation', ...options });
+}
+
+export function deleteRows(table, query, options = {}) {
+  return request(`/rest/v1/${table}`, { method: 'DELETE', query, prefer: 'return=representation', ...options });
+}
+
+export function upsertRow(table, body, conflictColumn, options = {}) {
+  return request(`/rest/v1/${table}`, {
+    method: 'POST',
+    query: { on_conflict: conflictColumn },
+    body,
+    prefer: 'resolution=merge-duplicates,return=representation',
+    ...options,
+  });
+}
+
+export function getSupabaseUrl() {
+  return supabaseUrl();
+}
+
+export function getSupabaseAnonKey() {
+  return supabaseAnonKey();
+}
+
+export async function saveUserHistory(userId, version, rangeName, addresses) {
+  return insertRow('ip_history', {
+    user_id: userId,
+    version,
+    range_name: rangeName,
+    addresses,
+  }, { admin: true });
+}
+
+export function listUserHistory(userId) {
+  return selectRows('ip_history', {
+    select: 'id,version,range_name,addresses,created_at',
+    user_id: `eq.${userId}`,
+    order: 'created_at.desc',
+    limit: '100',
+  }, { admin: true });
+}
+
+export function deleteUserHistory(userId, ids) {
+  return deleteRows('ip_history', {
+    user_id: `eq.${userId}`,
+    id: `in.(${ids.join(',')})`,
+  }, { admin: true });
+}
+
+export async function getUserPreferences(userId) {
+  const rows = await selectRows('user_preferences', {
+    select: 'theme,default_version,default_range',
+    user_id: `eq.${userId}`,
+    limit: '1',
+  }, { admin: true });
+  return rows[0] || null;
+}
+
+export function saveUserPreferences(userId, preferences) {
+  return upsertRow('user_preferences', {
+    user_id: userId,
+    ...preferences,
+    updated_at: new Date().toISOString(),
+  }, 'user_id', { admin: true });
 }
