@@ -25,7 +25,7 @@ const server = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
     req.on('data', (chunk) => (body += chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       let parsed;
       try {
         parsed = JSON.parse(body || '{}');
@@ -39,9 +39,9 @@ const server = http.createServer((req, res) => {
       const handleOne = (r) => handleMcpRequest(r);
       let result;
       if (Array.isArray(parsed)) {
-        result = parsed.map(handleOne).filter((r) => r !== null);
+        result = (await Promise.all(parsed.map(handleOne))).filter((r) => r !== null);
       } else {
-        result = handleOne(parsed);
+        result = await handleOne(parsed);
       }
 
       res.statusCode = 200;

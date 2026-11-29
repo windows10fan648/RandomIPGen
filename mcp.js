@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
 import { generateAddresses, isValidVersion, isValidCount, isValidRange, allowedRanges, validateIP, classifyIP, generateInCidr } from './generator.js';
+import { q, isDbEnabled } from './db.js';
+import * as auth from './auth.js';
 
 const require = createRequire(import.meta.url);
 const { RandomIPv4, RandomIPv6 } = require('random-ip-gen');
@@ -112,9 +114,63 @@ const TOOLS = [
       required: ['version', 'ips'],
     },
   },
+  {
+    name: 'save_history',
+    title: 'Save IP History',
+    description: 'Save generated IP addresses to the authenticated user account.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        version: { type: 'string', enum: ['ipv4', 'ipv6'] },
+        range: { type: 'string' },
+        addresses: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['addresses'],
+    },
+  },
+  {
+    name: 'list_history',
+    title: 'List IP History',
+    description: 'List saved IP history for the authenticated user.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'delete_history',
+    title: 'Delete IP History',
+    description: 'Delete saved IP history entries by id.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: { ids: { type: 'array', items: { type: 'integer' } } },
+      required: ['ids'],
+    },
+  },
+  {
+    name: 'get_profile',
+    title: 'Get Profile',
+    description: 'Get the authenticated user profile and preferences.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'update_preferences',
+    title: 'Update Preferences',
+    description: 'Update user preferences (theme, default version, default range).',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        theme: { type: 'string' },
+        default_version: { type: 'string', enum: ['ipv4', 'ipv6'] },
+        default_range: { type: 'string' },
+      },
+    },
+  },
 ];
 
-export function handleMcpRequest(req) {
+export async function handleMcpRequest(req, ctx = null) {
   const { id, method, params } = req;
 
   if (method === 'initialize') {
@@ -235,8 +291,71 @@ export function handleMcpRequest(req) {
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ version, results }) }] } };
     }
 
+    // Account-only tools
+    const accountTools = ['save_history', 'list_history', 'delete_history', 'get_profile', 'update_preferences'];
+    if (accountTools.includes(name)) {
+      if (!ctx || !ctx.user) {
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Authentication required. Provide a valid Bearer access token.' }], isError: true } };
+      }
+      const uid = ctx.user.id;
+      if (name === 'save_history') {
+        const version = args.version || 'ipv4';
+        const rangeName = args.range || 'any';
+        const addresses = Array.isArray(args.addresses) ? args.addresses : [];
+        try {
+          await q('INSERT INTO ip_history (user_id, version, range_name, addresses) VALUES (?, ?, ?, ?)', [uid, version, rangeName, JSON.stringify(addresses)]);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ success: true }) }] } };
+        } catch (e) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
+        }
+      }
+      if (name === 'list_history') {
+        try {
+          const rows = await q('SELECT id, version, range_name, addresses, created_at FROM ip_history WHERE user_id = ? ORDER BY id DESC LIMIT 100', [uid]);
+          const parsed = rows.map((r) => ({ ...r, addresses: typeof r.addresses === 'string' ? JSON.parse(r.addresses) : r.addresses }));
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ history: parsed }) }] } };
+        } catch (e) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
+        }
+      }
+      if (name === 'delete_history') {
+        const ids = Array.isArray(args.ids) ? args.ids : [];
+        if (ids.length === 0) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: 0 }) }] } };
+        }
+        try {
+          const placeholders = ids.map(() => '?').join(',');
+          await q(`DELETE FROM ip_history WHERE user_id = ? AND id IN (${placeholders})`, [uid, ...ids]);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: ids.length }) }] } };
+        } catch (e) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
+        }
+      }
+      if (name === 'get_profile') {
+        try {
+          const u = await auth.findUserById(uid);
+          const prefs = await q('SELECT theme, default_version, default_range FROM user_preferences WHERE user_id = ?', [uid]);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ user: u, preferences: prefs[0] || null }) }] } };
+        } catch (e) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
+        }
+      }
+      if (name === 'update_preferences') {
+        try {
+          const theme = args.theme;
+          const defaultVersion = args.default_version;
+          const defaultRange = args.default_range;
+          await q('INSERT INTO user_preferences (user_id, theme, default_version, default_range) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE theme=VALUES(theme), default_version=VALUES(default_version), default_range=VALUES(default_range)', [uid, theme || null, defaultVersion || null, defaultRange || null]);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ success: true }) }] } };
+        } catch (e) {
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
+        }
+      }
+    }
+
     return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true } };
   }
 
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
+
