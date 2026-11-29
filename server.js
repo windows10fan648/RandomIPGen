@@ -319,33 +319,11 @@ app.post('/oauth/register', async (req, res) => {
 
 // login page for oauth
 app.get('/login', (req, res) => {
-  const next = req.query.next || '/';
-  res.set('Content-Type', 'text/html');
-  res.send(`<!doctype html><html><body style="font-family:sans-serif;max-width:400px;margin:40px auto">
-    <h2>Login</h2>
-    <form method="POST" action="/login">
-      <input type="hidden" name="next" value="${String(next).replace(/"/g,'&quot;')}"/>
-      <p><input name="username" placeholder="username" required style="width:100%"/></p>
-      <p><input name="password" type="password" placeholder="password" required style="width:100%"/></p>
-      <p><button type="submit">Login</button></p>
-    </form>
-    <p>No account? <a href="/register?next=${encodeURIComponent(next)}">Register</a></p>
-  </body></html>`);
+  res.render('login', { title: 'Login - RandomIPGen', device: 'desktop', next: req.query.next || '/' });
 });
 
 app.get('/register', (req, res) => {
-  const next = req.query.next || '/';
-  res.set('Content-Type', 'text/html');
-  res.send(`<!doctype html><html><body style="font-family:sans-serif;max-width:400px;margin:40px auto">
-    <h2>Register</h2>
-    <form method="POST" action="/register">
-      <input type="hidden" name="next" value="${String(next).replace(/"/g,'&quot;')}"/>
-      <p><input name="username" placeholder="username" required style="width:100%"/></p>
-      <p><input name="email" placeholder="email" style="width:100%"/></p>
-      <p><input name="password" type="password" placeholder="password" required style="width:100%"/></p>
-      <p><button type="submit">Register</button></p>
-    </form>
-  </body></html>`);
+  res.render('register', { title: 'Register - RandomIPGen', device: 'desktop', next: req.query.next || '/' });
 });
 
 app.post('/login', express.urlencoded({ extended: true }), async (req, res) => {
