@@ -258,10 +258,6 @@ function validSignup({ username, email, password }) {
     typeof password === 'string' && password.length >= 8 && password.length <= 128;
 }
 
-function authRedirectUrl(req) {
-  return process.env.NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL || `${baseUrl(req)}/auth/callback`;
-}
-
 app.post('/api/auth/register', authRateLimiter, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!isDbEnabled()) return res.status(503).json({ success: false, error: 'Supabase Auth is not configured.' });
@@ -270,12 +266,10 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
     return res.status(400).json({ success: false, error: 'Enter a 2–32 character username, a valid email, and a password of at least 8 characters.' });
   }
   try {
-    const result = await auth.signUp(email.trim().toLowerCase(), password, username.trim(), authRedirectUrl(req));
-    if (result.access_token && result.refresh_token) {
-      auth.setSessionCookies(res, result);
-      return res.status(201).json({ success: true, user: auth.toPublicUser(result.user) });
-    }
-    return res.status(202).json({ success: true, requiresEmailConfirmation: true });
+    await auth.createConfirmedUser(email.trim().toLowerCase(), password, username.trim());
+    const session = await auth.signIn(email.trim().toLowerCase(), password);
+    auth.setSessionCookies(res, session);
+    return res.status(201).json({ success: true, user: auth.toPublicUser(session.user) });
   } catch (error) {
     const friendly = authErrorResponse(error, 'register');
     return res.status(friendly.status).json({ success: false, error: friendly.message });
@@ -449,12 +443,10 @@ app.post('/register', authRateLimiter, async (req, res) => {
     });
   }
   try {
-    const result = await auth.signUp(email.trim().toLowerCase(), password, username.trim(), authRedirectUrl(req));
-    if (result.access_token && result.refresh_token) {
-      auth.setSessionCookies(res, result);
-      return res.redirect(next);
-    }
-    return res.redirect(`/login?confirmation=1&next=${encodeURIComponent(next)}`);
+    await auth.createConfirmedUser(email.trim().toLowerCase(), password, username.trim());
+    const session = await auth.signIn(email.trim().toLowerCase(), password);
+    auth.setSessionCookies(res, session);
+    return res.redirect(next);
   } catch (error) {
     const friendly = authErrorResponse(error, 'register');
     return res.status(friendly.status).render('register', {

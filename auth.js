@@ -27,12 +27,26 @@ async function authRequest(path, { method = 'GET', body, accessToken } = {}) {
   return data;
 }
 
-export function signUp(email, password, username, redirectUrl) {
-  const redirect = redirectUrl ? `?redirect_to=${encodeURIComponent(redirectUrl)}` : '';
-  return authRequest(`/signup${redirect}`, {
+export async function createConfirmedUser(email, password, username) {
+  const adminKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY;
+  if (!getSupabaseUrl() || !adminKey) throw new Error('Supabase Auth admin access is not configured.');
+  const response = await fetch(`${getSupabaseUrl()}/auth/v1/admin/users`, {
     method: 'POST',
-    body: { email, password, data: { username } },
+    headers: {
+      apikey: adminKey,
+      Authorization: `Bearer ${adminKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email, password, email_confirm: true, user_metadata: { username } }),
   });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.msg || data.message || data.error_description || data.error || `Supabase Auth returned ${response.status}.`);
+    error.status = response.status;
+    error.code = data.code || data.error_code || data.error;
+    throw error;
+  }
+  return data.user || data;
 }
 
 export function signIn(email, password) {
