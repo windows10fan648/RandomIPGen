@@ -1,47 +1,166 @@
 import crypto from 'node:crypto';
-import { q, isDbEnabled } from './db.js';
+import { deleteRows, getSupabaseAnonKey, getSupabaseUrl, insertRow, selectRows, updateRows } from './db.js';
 
-const SESSION_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'dev-session-secret-change-me';
-
-function b64url(buf) {
-  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function supabaseHeaders(accessToken) {
+  const key = getSupabaseAnonKey();
+  if (!getSupabaseUrl() || !key) throw new Error('Supabase Auth is not configured.');
+  return {
+    apikey: key,
+    Authorization: `Bearer ${accessToken || key}`,
+    'Content-Type': 'application/json',
+  };
 }
 
-export function hashPassword(password) {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(password, salt, 64);
-  return `${salt.toString('hex')}:${hash.toString('hex')}`;
+async function authRequest(path, { method = 'GET', body, accessToken } = {}) {
+  const response = await fetch(`${getSupabaseUrl()}/auth/v1${path}`, {
+    method,
+    headers: supabaseHeaders(accessToken),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.msg || data.message || data.error_description || data.error || `Supabase Auth returned ${response.status}.`);
+    error.status = response.status;
+    error.code = data.code || data.error_code || data.error;
+    throw error;
+  }
+  return data;
 }
 
-export function verifyPassword(password, stored) {
-  const [saltHex, hashHex] = String(stored).split(':');
-  if (!saltHex || !hashHex) return false;
-  const salt = Buffer.from(saltHex, 'hex');
-  const hash = Buffer.from(hashHex, 'hex');
-  const calc = crypto.scryptSync(password, salt, 64);
-  if (calc.length !== hash.length) return false;
-  return crypto.timingSafeEqual(calc, hash);
+export function signUp(email, password, username, redirectUrl) {
+  const redirect = redirectUrl ? `?redirect_to=${encodeURIComponent(redirectUrl)}` : '';
+  return authRequest(`/signup${redirect}`, {
+    method: 'POST',
+    body: { email, password, data: { username } },
+  });
 }
 
-export function signSession(userId) {
-  const payload = JSON.stringify({ uid: userId, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 });
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
-  return `${b64url(payload)}.${sig}`;
+export function signIn(email, password) {
+  return authRequest('/token?grant_type=password', {
+    method: 'POST',
+    body: { email, password },
+  });
 }
 
-export function verifySession(token) {
-  if (!token || typeof token !== 'string') return null;
-  const [p, sig] = token.split('.');
-  if (!p || !sig) return null;
-  let payload;
-  try { payload = Buffer.from(p.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch { return null; }
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
-  if (!crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'))) return null;
+export function refreshSession(refreshToken) {
+  return authRequest('/token?grant_type=refresh_token', {
+    method: 'POST',
+    body: { refresh_token: refreshToken },
+  });
+}
+
+export function signOut(accessToken) {
+  return authRequest('/logout?scope=local', { method: 'POST', accessToken });
+}
+
+export function getAuthUser(accessToken) {
+  return authRequest('/user', { accessToken });
+}
+
+export async function getAdminUserById(id) {
+  const url = `${getSupabaseUrl()}/auth/v1/admin/users/${encodeURIComponent(id)}`;
+  const response = await fetch(url, {
+    headers: {
+      apikey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '',
+      Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || ''}`,
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.message || `Supabase user lookup failed (${response.status}).`);
+  return data.user || data;
+}
+
+export function toPublicUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    username: user.user_metadata?.username || user.email?.split('@')[0] || null,
+    email: user.email || null,
+    created_at: user.created_at || null,
+  };
+}
+
+export async function resolveUserByAccessToken(token) {
+  if (!token) return null;
   try {
-    const obj = JSON.parse(payload);
-    if (!obj.exp || Date.now() > obj.exp) return null;
-    return obj.uid;
-  } catch { return null; }
+    const user = await getAuthUser(token);
+    return { ...toPublicUser(user), accessToken: token };
+  } catch {
+    const rows = await selectRows('oauth_tokens', {
+      select: 'user_id,expires_at',
+      access_token: `eq.${token}`,
+      limit: '1',
+    }, { admin: true }).catch(() => []);
+    const row = rows[0];
+    if (!row || new Date(row.expires_at).getTime() < Date.now()) return null;
+    const user = await getAdminUserById(row.user_id).catch(() => null);
+    return user ? { ...toPublicUser(user), accessToken: null } : null;
+  }
+}
+
+export async function createOauthClient(redirectUris) {
+  const client = {
+    client_id: randomToken(16),
+    client_secret: randomToken(32),
+    redirect_uris: Array.isArray(redirectUris) ? redirectUris : [],
+  };
+  await insertRow('oauth_clients', {
+    client_id: client.client_id,
+    client_secret: client.client_secret,
+    redirect_uris: client.redirect_uris,
+  }, { admin: true });
+  return client;
+}
+
+export async function findOauthClient(clientId) {
+  if (typeof clientId !== 'string' || !clientId) return null;
+  const rows = await selectRows('oauth_clients', {
+    select: 'client_id,client_secret,redirect_uris',
+    client_id: `eq.${clientId}`,
+    limit: '1',
+  }, { admin: true });
+  return rows[0] || null;
+}
+
+export async function createOauthCode(codeData) {
+  return insertRow('oauth_codes', codeData, { admin: true });
+}
+
+export async function findOauthCode(code) {
+  if (typeof code !== 'string' || !code) return null;
+  const rows = await selectRows('oauth_codes', {
+    select: '*',
+    code: `eq.${code}`,
+    used: 'eq.false',
+    limit: '1',
+  }, { admin: true });
+  return rows[0] || null;
+}
+
+export async function consumeOauthCode(code) {
+  if (typeof code !== 'string' || !code) return null;
+  const rows = await updateRows('oauth_codes', { code: `eq.${code}`, used: 'eq.false' }, { used: true }, { admin: true });
+  return rows[0] || null;
+}
+
+export async function createOauthToken(tokenData) {
+  return insertRow('oauth_tokens', tokenData, { admin: true });
+}
+
+export async function findOauthTokenByRefreshToken(refreshToken) {
+  if (typeof refreshToken !== 'string' || !refreshToken) return null;
+  const rows = await selectRows('oauth_tokens', {
+    select: '*',
+    refresh_token: `eq.${refreshToken}`,
+    limit: '1',
+  }, { admin: true });
+  return rows[0] || null;
+}
+
+export async function deleteOauthTokenByRefreshToken(refreshToken) {
+  if (typeof refreshToken !== 'string' || !refreshToken) return null;
+  const rows = await deleteRows('oauth_tokens', { refresh_token: `eq.${refreshToken}` }, { admin: true });
+  return rows[0] || null;
 }
 
 export function randomToken(bytes = 32) {
@@ -50,76 +169,56 @@ export function randomToken(bytes = 32) {
 
 export function pkceVerify(verifier, challenge, method) {
   if (method === 'S256' || !method) {
-    const h = crypto.createHash('sha256').update(verifier).digest();
-    return b64url(h) === challenge;
+    const hash = crypto.createHash('sha256').update(verifier || '').digest();
+    return b64url(hash) === challenge;
   }
   if (method === 'plain') return verifier === challenge;
   return false;
 }
 
-export async function findUserById(id) {
-  if (!isDbEnabled()) return null;
-  const rows = await q('SELECT id, username, email, created_at FROM users WHERE id = ?', [id]);
-  return rows[0] || null;
-}
-
-export async function findUserByUsername(username) {
-  if (!isDbEnabled()) return null;
-  const rows = await q('SELECT * FROM users WHERE username = ?', [username]);
-  return rows[0] || null;
-}
-
-export async function createUser(username, email, password) {
-  if (!isDbEnabled()) throw new Error('Database not configured');
-  const hash = hashPassword(password);
-  const res = await q('INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)', [username, email || null, hash]);
-  return res.insertId;
-}
-
-export async function createOauthClient(redirectUris) {
-  if (!isDbEnabled()) throw new Error('Database not configured');
-  const clientId = randomToken(16);
-  const clientSecret = randomToken(32);
-  await q('INSERT INTO oauth_clients (client_id, client_secret, redirect_uris) VALUES (?, ?, ?)', [clientId, clientSecret, JSON.stringify(redirectUris || [])]);
-  return { client_id: clientId, client_secret: clientSecret, redirect_uris: redirectUris || [] };
-}
-
-export async function findOauthClient(clientId) {
-  if (!isDbEnabled()) return null;
-  const rows = await q('SELECT * FROM oauth_clients WHERE client_id = ?', [clientId]);
-  const c = rows[0];
-  if (!c) return null;
-  try { c.redirect_uris = typeof c.redirect_uris === 'string' ? JSON.parse(c.redirect_uris) : c.redirect_uris; } catch {}
-  return c;
-}
-
-export async function resolveUserByAccessToken(token) {
-  if (!isDbEnabled() || !token) return null;
-  const rows = await q('SELECT user_id, expires_at FROM oauth_tokens WHERE access_token = ?', [token]);
-  const t = rows[0];
-  if (!t) return null;
-  if (new Date(t.expires_at).getTime() < Date.now()) return null;
-  return findUserById(t.user_id);
+function b64url(buffer) {
+  return Buffer.from(buffer).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 export function parseCookies(req) {
-  const h = req.headers?.cookie || '';
-  const out = {};
-  h.split(';').forEach((part) => {
-    const idx = part.indexOf('=');
-    if (idx < 0) return;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+  const header = req.headers?.cookie || '';
+  const cookies = {};
+  header.split(';').forEach((part) => {
+    const index = part.indexOf('=');
+    if (index < 0) return;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    try { cookies[key] = decodeURIComponent(value); } catch { cookies[key] = value; }
   });
-  return out;
+  return cookies;
 }
 
-export function setSessionCookie(res, token) {
-  const secure = process.env.NODE_ENV === 'production';
-  res.set('Set-Cookie', `session=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax${secure ? '; Secure' : ''}; Max-Age=${7 * 24 * 60 * 60}`);
+export function setSessionCookies(res, session) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const accessAge = Math.max(60, Number(session.expires_in) || 3600);
+  const refreshAge = 60 * 60 * 24 * 30;
+  res.append('Set-Cookie', `session=${encodeURIComponent(session.access_token)}; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=${accessAge}`);
+  res.append('Set-Cookie', `refresh_token=${encodeURIComponent(session.refresh_token)}; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=${refreshAge}`);
 }
 
-export function clearSessionCookie(res) {
-  res.set('Set-Cookie', 'session=; HttpOnly; Path=/; Max-Age=0');
+export function clearSessionCookies(res) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.append('Set-Cookie', `session=; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=0`);
+  res.append('Set-Cookie', `refresh_token=; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=0`);
+}
+
+export async function getCurrentUser(req, res) {
+  const cookies = parseCookies(req);
+  if (cookies.session) {
+    try { return await getAuthUser(cookies.session); } catch {}
+  }
+  if (!cookies.refresh_token) return null;
+  try {
+    const session = await refreshSession(cookies.refresh_token);
+    setSessionCookies(res, session);
+    return session.user || await getAuthUser(session.access_token);
+  } catch {
+    clearSessionCookies(res);
+    return null;
+  }
 }

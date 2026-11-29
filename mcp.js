@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { generateAddresses, isValidVersion, isValidCount, isValidRange, allowedRanges, validateIP, classifyIP, generateInCidr } from './generator.js';
-import { q, isDbEnabled } from './db.js';
-import * as auth from './auth.js';
+import { deleteUserHistory, getUserPreferences, listUserHistory, saveUserHistory, saveUserPreferences } from './db.js';
 
 const require = createRequire(import.meta.url);
 const { RandomIPv4, RandomIPv6 } = require('random-ip-gen');
@@ -303,7 +302,7 @@ export async function handleMcpRequest(req, ctx = null) {
         const rangeName = args.range || 'any';
         const addresses = Array.isArray(args.addresses) ? args.addresses : [];
         try {
-          await q('INSERT INTO ip_history (user_id, version, range_name, addresses) VALUES (?, ?, ?, ?)', [uid, version, rangeName, JSON.stringify(addresses)]);
+          await saveUserHistory(uid, version, rangeName, addresses);
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ success: true }) }] } };
         } catch (e) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
@@ -311,9 +310,8 @@ export async function handleMcpRequest(req, ctx = null) {
       }
       if (name === 'list_history') {
         try {
-          const rows = await q('SELECT id, version, range_name, addresses, created_at FROM ip_history WHERE user_id = ? ORDER BY id DESC LIMIT 100', [uid]);
-          const parsed = rows.map((r) => ({ ...r, addresses: typeof r.addresses === 'string' ? JSON.parse(r.addresses) : r.addresses }));
-          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ history: parsed }) }] } };
+          const rows = await listUserHistory(uid);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ history: rows }) }] } };
         } catch (e) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
         }
@@ -324,18 +322,17 @@ export async function handleMcpRequest(req, ctx = null) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: 0 }) }] } };
         }
         try {
-          const placeholders = ids.map(() => '?').join(',');
-          await q(`DELETE FROM ip_history WHERE user_id = ? AND id IN (${placeholders})`, [uid, ...ids]);
-          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: ids.length }) }] } };
+          const deleted = await deleteUserHistory(uid, ids);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: deleted.length }) }] } };
         } catch (e) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
         }
       }
       if (name === 'get_profile') {
         try {
-          const u = await auth.findUserById(uid);
-          const prefs = await q('SELECT theme, default_version, default_range FROM user_preferences WHERE user_id = ?', [uid]);
-          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ user: u, preferences: prefs[0] || null }) }] } };
+          const { accessToken, ...user } = ctx.user;
+          const preferences = await getUserPreferences(uid);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ user, preferences }) }] } };
         } catch (e) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
         }
@@ -345,7 +342,11 @@ export async function handleMcpRequest(req, ctx = null) {
           const theme = args.theme;
           const defaultVersion = args.default_version;
           const defaultRange = args.default_range;
-          await q('INSERT INTO user_preferences (user_id, theme, default_version, default_range) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE theme=VALUES(theme), default_version=VALUES(default_version), default_range=VALUES(default_range)', [uid, theme || null, defaultVersion || null, defaultRange || null]);
+          await saveUserPreferences(uid, {
+            theme: theme || null,
+            default_version: defaultVersion || null,
+            default_range: defaultRange || null,
+          });
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ success: true }) }] } };
         } catch (e) {
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } };
