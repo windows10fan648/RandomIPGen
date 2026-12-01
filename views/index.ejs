@@ -1,70 +1,96 @@
 <%- include('partials/header') %>
 
-<main class="container">
+<main class="container workspace-container">
   <section class="hero">
     <h1>Random IP Generator</h1>
     <p>Generate random IPv4 and IPv6 addresses instantly. A simple utility for developers, testing, and networking experiments.</p>
   </section>
 
-  <section class="card generator-card">
-    <div class="version-toggle" role="radiogroup" aria-label="IP version">
-      <button type="button" class="toggle-btn active" data-version="ipv4" aria-pressed="true">IPv4</button>
-      <button type="button" class="toggle-btn" data-version="ipv6" aria-pressed="false">IPv6</button>
-    </div>
-
-    <div class="field">
-      <label for="count">Quantity (1-100)</label>
-      <input id="count" type="number" min="1" max="100" value="10" inputmode="numeric" />
-    </div>
-
-    <div class="field">
-      <label for="range">IP range</label>
-      <select id="range"></select>
-      <small id="rangeHint" class="muted"></small>
-    </div>
-
-    <div class="checkbox-container">
-      <label for="portsToggle">Append random ports</label>
-      <input id="portsToggle" type="checkbox" />
-    </div>
-
-    <button id="generateBtn" class="btn btn-primary" type="button">
-      <span class="btn-text">Generate IPs</span>
-      <span class="spinner" aria-hidden="true" hidden></span>
-    </button>
-  </section>
-
-  <section class="card results-card">
-    <div class="results-header">
-      <div>
-        <h2>Results</h2>
-        <p id="resultsMeta" class="muted" aria-live="polite">No addresses generated yet.</p>
+  <div class="workspace-grid">
+    <section class="card generator-card" aria-label="Generator settings">
+      <div class="field">
+        <span class="field-label">IP version</span>
+        <div class="version-toggle" role="radiogroup" aria-label="IP version">
+          <button type="button" class="toggle-btn active" data-version="ipv4" aria-pressed="true">IPv4</button>
+          <button type="button" class="toggle-btn" data-version="ipv6" aria-pressed="false">IPv6</button>
+        </div>
       </div>
-      <span id="versionBadge" class="badge" hidden></span>
-    </div>
 
-    <div id="emptyState" class="empty-state">
-      <p>Generate addresses to see them here.</p>
-    </div>
+      <div class="field">
+        <label for="count">Quantity (1–100)</label>
+        <input id="count" type="number" min="1" max="100" value="10" inputmode="numeric" aria-describedby="countError" />
+        <div class="preset-row" role="group" aria-label="Quick quantity presets">
+          <button type="button" class="preset-btn" data-count="1">1</button>
+          <button type="button" class="preset-btn" data-count="10">10</button>
+          <button type="button" class="preset-btn" data-count="25">25</button>
+          <button type="button" class="preset-btn" data-count="50">50</button>
+          <button type="button" class="preset-btn" data-count="100">100</button>
+        </div>
+        <small id="countError" class="field-error" role="alert" hidden>Enter a whole number between 1 and 100.</small>
+      </div>
 
-    <ul id="resultsList" class="results-list" hidden></ul>
+      <div class="field">
+        <label for="range">IP range</label>
+        <select id="range"></select>
+        <small id="rangeHint" class="muted"></small>
+      </div>
 
-    <div class="global-controls" id="globalControls" hidden>
-      <button id="copyAllBtn" class="btn btn-secondary" type="button">Copy All</button>
-      <button id="copyJsonlBtn" class="btn btn-secondary" type="button">Copy JSONL</button>
-      <button id="exportJsonBtn" class="btn btn-secondary" type="button">Export JSON</button>
-      <button id="exportCsvBtn" class="btn btn-secondary" type="button">Export CSV</button>
-      <button id="downloadBtn" class="btn btn-secondary" type="button">Download TXT</button>
-      <button id="regenerateBtn" class="btn btn-secondary" type="button">Generate Again</button>
+      <label class="checkbox-container" for="portsToggle">
+        <input id="portsToggle" type="checkbox" />
+        <span>Append random ports</span>
+      </label>
 
-    <div id="history" class="history" hidden>
-      <h3>Recent generations</h3>
-      <ul id="historyList" class="history-list"></ul>
-    </div>
-    </div>
+      <div class="generate-actions">
+        <button id="generateBtn" class="btn btn-primary btn-block" type="button">
+          <span class="btn-text">Generate IPs</span>
+          <span class="spinner" aria-hidden="true" hidden></span>
+        </button>
+        <p class="shortcut-hint muted">Shortcut: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to generate · <kbd>Esc</kbd> to clear</p>
+      </div>
+    </section>
 
-    <p id="totalCount" class="muted total" hidden></p>
-  </section>
+    <section class="card results-card" aria-label="Generated addresses">
+      <div class="results-header">
+        <div>
+          <h2>Results</h2>
+          <p id="resultsMeta" class="muted" aria-live="polite">No addresses generated yet.</p>
+        </div>
+        <span id="versionBadge" class="meta-label" hidden></span>
+      </div>
+
+      <div id="resultsFilterWrap" class="filter-bar" hidden>
+        <label for="resultsFilter" class="sr-only">Filter generated addresses</label>
+        <input id="resultsFilter" class="filter-input" type="search" placeholder="Filter addresses or ports..." autocomplete="off" />
+        <span id="filterCount" class="muted filter-count" hidden></span>
+      </div>
+
+      <div id="emptyState" class="empty-state">
+        <p class="empty-title">No addresses generated yet</p>
+        <p class="muted">Choose a version, quantity, and range, then click <strong>Generate IPs</strong>.</p>
+      </div>
+
+      <ul id="resultsList" class="results-list" hidden></ul>
+
+      <div class="global-controls" id="globalControls" hidden>
+        <button id="copyAllBtn" class="btn btn-secondary" type="button">Copy All</button>
+        <button id="copyJsonlBtn" class="btn btn-secondary" type="button">Copy JSONL</button>
+        <button id="exportJsonBtn" class="btn btn-secondary" type="button">Export JSON</button>
+        <button id="exportCsvBtn" class="btn btn-secondary" type="button">Export CSV</button>
+        <button id="downloadBtn" class="btn btn-secondary" type="button">Download TXT</button>
+        <button id="regenerateBtn" class="btn btn-secondary" type="button">Generate Again</button>
+      </div>
+
+      <p id="totalCount" class="muted total" hidden></p>
+
+      <div id="history" class="history" hidden>
+        <div class="history-header">
+          <h3>Recent generations</h3>
+          <button id="clearHistoryBtn" class="link-btn" type="button">Clear</button>
+        </div>
+        <ul id="historyList" class="history-list"></ul>
+      </div>
+    </section>
+  </div>
 </main>
 
 <%- include('partials/footer') %>

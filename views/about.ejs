@@ -1,12 +1,23 @@
 <%- include('partials/header') %>
 <main class="container">
-  <section class="card">
+  <section class="card prose-card">
     <h1>About RandomIPGen</h1>
     <p>RandomIPGen is a small developer utility that generates random IPv4 and IPv6 addresses for testing, prototyping, and networking experiments.</p>
     <p>Generated addresses are random examples. They do not belong to real devices and are not guaranteed to be publicly routable or online.</p>
-    <p>Found a bug? <a href="https://github.com/windows10fan648/RandomIPGen/issues">Open an issue on GitHub</a>.</p>
+
+    <div class="prose-section">
+      <h2>Features &amp; Shortcuts</h2>
+      <ul class="feature-list">
+        <li><strong>IPv4 &amp; IPv6 presets:</strong> Generate 1–100 unique addresses per batch across private, public, loopback, link-local, unique-local, and multicast ranges.</li>
+        <li><strong>Port formatting:</strong> Optionally append random ports using <code>ip:port</code> for IPv4 and <code>[ip]:port</code> for IPv6.</li>
+        <li><strong>Export formats:</strong> Copy individual addresses, copy all, copy JSONL, or export JSON, CSV, and TXT files.</li>
+        <li><strong>Keyboard shortcuts:</strong> Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (or <kbd>Cmd</kbd>+<kbd>Enter</kbd>) to generate, and <kbd>Esc</kbd> to clear results.</li>
+      </ul>
+    </div>
+
+    <p>Found a bug? <a href="https://github.com/windows10fan648/RandomIPGen/issues" target="_blank" rel="noopener noreferrer">Open an issue on GitHub</a>.</p>
     <p><strong>Note:</strong> This is a side project, so I rarely check the issues page. Responses may be delayed.</p>
-    <p><a href="/">Back to generator</a></p>
+    <p class="prose-back"><a href="/">Back to generator</a></p>
   </section>
 </main>
 <%- include('partials/footer') %>

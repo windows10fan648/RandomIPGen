@@ -80,3 +80,118 @@ test('mcp endpoint generates addresses', async () => {
   const data = await res.json();
   assert.match(data.result.content[0].text, /success/);
 });
+
+test('home sets Vary: User-Agent and device views render', async () => {
+  const home = await fetch(base + '/');
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get('vary') || '', /User-Agent/i);
+
+  const mobile = await fetch(base + '/mobile');
+  const tablet = await fetch(base + '/tablet');
+  const about = await fetch(base + '/about');
+  assert.equal(mobile.status, 200);
+  assert.equal(tablet.status, 200);
+  assert.equal(about.status, 200);
+});
+
+test('static assets serve cleanly', async () => {
+  const css = await fetch(base + '/css/style.css');
+  const js = await fetch(base + '/js/main.js');
+  assert.equal(css.status, 200);
+  assert.equal(js.status, 200);
+});
+
+test('api generates addresses within private ipv4 range', async () => {
+  const res = await fetch(base + '/api/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version: 'ipv4', count: 5, range: 'private' }),
+  });
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.range, 'private');
+  assert.equal(data.addresses.length, 5);
+});
+
+test('mcp supports initialize, ping, notifications, and batch rules', async () => {
+  const initRes = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26' },
+    }),
+  });
+  assert.equal(initRes.status, 200);
+  const initData = await initRes.json();
+  assert.equal(initData.result.protocolVersion, '2025-03-26');
+
+  const notifRes = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+  });
+  assert.equal(notifRes.status, 202);
+
+  const emptyBatchRes = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([]),
+  });
+  assert.equal(emptyBatchRes.status, 400);
+  const emptyBatchData = await emptyBatchRes.json();
+  assert.equal(emptyBatchData.error.code, -32600);
+
+  const batchPingRes = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'ping' },
+    ]),
+  });
+  assert.equal(batchPingRes.status, 200);
+  const batchPingData = await batchPingRes.json();
+  assert.equal(batchPingData.length, 1);
+  assert.deepEqual(batchPingData[0].result, {});
+});
+
+test('mcp tools validate parameters and format ipv6 ports properly', async () => {
+  const callMcp = async (name, args, id = 1) => {
+    const res = await fetch(base + '/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    return res.json();
+  };
+
+  const badRanges = await callMcp('list_ranges', { version: 'ipv5' });
+  assert.equal(badRanges.result.isError, true);
+
+  const badPrefix = await callMcp('validate_ip', { version: 'ipv4', ip: '192.168.1.1/99' });
+  assert.equal(JSON.parse(badPrefix.result.content[0].text).valid, false);
+
+  const infoAuto = await callMcp('ip_info', { ip: '10.0.0.1' });
+  const infoPayload = JSON.parse(infoAuto.result.content[0].text);
+  assert.equal(infoPayload.version, 'ipv4');
+  assert.equal(infoPayload.info.private, true);
+
+  const infoBad = await callMcp('ip_info', { version: 'ipv4', ip: 'not-an-ip' });
+  assert.equal(infoBad.result.isError, true);
+
+  const portsRes = await callMcp('generate_with_ports', { version: 'ipv6', count: 2, minPort: 8000, maxPort: 8080 });
+  const portsPayload = JSON.parse(portsRes.result.content[0].text);
+  assert.equal(portsPayload.formatted.length, 2);
+  for (const item of portsPayload.formatted) {
+    assert.match(item, /^\[.+\]:80\d{2}$/);
+  }
+
+  const bulkRes = await callMcp('bulk_validate', { version: 'ipv4', ips: ['1.1.1.1', 'bad', '8.8.8.8/24'] });
+  const bulkPayload = JSON.parse(bulkRes.result.content[0].text);
+  assert.equal(bulkPayload.total, 3);
+  assert.equal(bulkPayload.validCount, 2);
+  assert.equal(bulkPayload.invalidCount, 1);
+});

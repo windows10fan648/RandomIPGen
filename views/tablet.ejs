@@ -7,15 +7,26 @@
   </section>
 
   <div class="tablet-grid">
-    <section class="card generator-card">
-      <div class="version-toggle" role="radiogroup" aria-label="IP version">
-        <button type="button" class="toggle-btn active" data-version="ipv4" aria-pressed="true">IPv4</button>
-        <button type="button" class="toggle-btn" data-version="ipv6" aria-pressed="false">IPv6</button>
+    <section class="card generator-card" aria-label="Generator settings">
+      <div class="field">
+        <span class="field-label">IP version</span>
+        <div class="version-toggle" role="radiogroup" aria-label="IP version">
+          <button type="button" class="toggle-btn active" data-version="ipv4" aria-pressed="true">IPv4</button>
+          <button type="button" class="toggle-btn" data-version="ipv6" aria-pressed="false">IPv6</button>
+        </div>
       </div>
 
       <div class="field">
-        <label for="count">Quantity (1-100)</label>
-        <input id="count" type="number" min="1" max="100" value="10" inputmode="numeric" />
+        <label for="count">Quantity (1–100)</label>
+        <input id="count" type="number" min="1" max="100" value="10" inputmode="numeric" aria-describedby="countError" />
+        <div class="preset-row" role="group" aria-label="Quick quantity presets">
+          <button type="button" class="preset-btn" data-count="1">1</button>
+          <button type="button" class="preset-btn" data-count="10">10</button>
+          <button type="button" class="preset-btn" data-count="25">25</button>
+          <button type="button" class="preset-btn" data-count="50">50</button>
+          <button type="button" class="preset-btn" data-count="100">100</button>
+        </div>
+        <small id="countError" class="field-error" role="alert" hidden>Enter a whole number between 1 and 100.</small>
       </div>
 
       <div class="field">
@@ -24,28 +35,35 @@
         <small id="rangeHint" class="muted"></small>
       </div>
 
-      <div class="checkbox-container">
-        <label for="portsToggle">Append random ports</label>
+      <label class="checkbox-container" for="portsToggle">
         <input id="portsToggle" type="checkbox" />
-      </div>
+        <span>Append random ports</span>
+      </label>
 
-      <button id="generateBtn" class="btn btn-primary" type="button">
+      <button id="generateBtn" class="btn btn-primary btn-block" type="button">
         <span class="btn-text">Generate IPs</span>
         <span class="spinner" aria-hidden="true" hidden></span>
       </button>
     </section>
 
-    <section class="card results-card">
+    <section class="card results-card" aria-label="Generated addresses">
       <div class="results-header">
         <div>
           <h2>Results</h2>
           <p id="resultsMeta" class="muted" aria-live="polite">No addresses generated yet.</p>
         </div>
-        <span id="versionBadge" class="badge" hidden></span>
+        <span id="versionBadge" class="meta-label" hidden></span>
+      </div>
+
+      <div id="resultsFilterWrap" class="filter-bar" hidden>
+        <label for="resultsFilter" class="sr-only">Filter generated addresses</label>
+        <input id="resultsFilter" class="filter-input" type="search" placeholder="Filter addresses or ports..." autocomplete="off" />
+        <span id="filterCount" class="muted filter-count" hidden></span>
       </div>
 
       <div id="emptyState" class="empty-state">
-        <p>Generate addresses to see them here.</p>
+        <p class="empty-title">No addresses generated yet</p>
+        <p class="muted">Generate addresses to see them here.</p>
       </div>
 
       <ul id="resultsList" class="results-list" hidden></ul>
@@ -59,12 +77,15 @@
         <button id="regenerateBtn" class="btn btn-secondary" type="button">Generate Again</button>
       </div>
 
+      <p id="totalCount" class="muted total" hidden></p>
+
       <div id="history" class="history" hidden>
-        <h3>Recent generations</h3>
+        <div class="history-header">
+          <h3>Recent generations</h3>
+          <button id="clearHistoryBtn" class="link-btn" type="button">Clear</button>
+        </div>
         <ul id="historyList" class="history-list"></ul>
       </div>
-
-      <p id="totalCount" class="muted total" hidden></p>
     </section>
   </div>
 </main>

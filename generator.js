@@ -24,9 +24,22 @@ export function isValidCount(count) {
 }
 
 export function validateIP(version, ip) {
-  if (typeof ip !== 'string') return false;
-  // Allow optional CIDR prefix (e.g. fe80::.../64)
-  const candidate = ip.split('/')[0].trim();
+  if (typeof ip !== 'string' || !isValidVersion(version)) return false;
+  const trimmed = ip.trim();
+  if (!trimmed) return false;
+
+  let candidate = trimmed;
+  if (trimmed.includes('/')) {
+    const parts = trimmed.split('/');
+    if (parts.length !== 2) return false;
+    const [addr, prefixStr] = parts;
+    if (!/^\d+$/.test(prefixStr)) return false;
+    const prefix = Number(prefixStr);
+    const maxPrefix = version === 'ipv4' ? 32 : 128;
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) return false;
+    candidate = addr;
+  }
+
   const family = isIP(candidate);
   if (version === 'ipv4') return family === 4;
   if (version === 'ipv6') return family === 6;
@@ -34,8 +47,8 @@ export function validateIP(version, ip) {
 }
 
 export function classifyIP(version, ip) {
-  const candidate = String(ip || '').split('/')[0].trim();
-  if (!validateIP(version, candidate)) return null;
+  if (!validateIP(version, ip)) return null;
+  const candidate = ip.trim().split('/')[0];
 
   if (version === 'ipv4') {
     const n = ipv4ToInt(candidate);
@@ -56,12 +69,14 @@ export function classifyIP(version, ip) {
   }
 
   const value = ipv6ToBigInt(candidate);
-  const isLoopback = candidate === '::1';
+  const isLoopback = value === 1n;
+  const isUnspecified = value === 0n;
   const isLinkLocal = (value >> 118n) === 0x3fan;
   const isUniqueLocal = (value >> 121n) === 0x7en;
   const isMulticast = (value >> 120n) === 0xffn;
   const isGlobal = (value >> 125n) === 1n;
   return {
+    unspecified: isUnspecified,
     loopback: isLoopback,
     linkLocal: isLinkLocal,
     uniqueLocal: isUniqueLocal,
@@ -84,10 +99,15 @@ export function generateInCidr(version, cidr, count) {
   if (!isValidVersion(version)) throw new Error('Invalid IP version.');
   if (!isValidCount(count)) throw new Error('Invalid quantity. Must be an integer between 1 and 100.');
 
-  const [ip, prefixStr] = String(cidr || '').split('/');
+  const parts = typeof cidr === 'string' ? cidr.trim().split('/') : [];
+  if (parts.length !== 2) throw new Error('Invalid CIDR format. Expected <ip>/<prefix>.');
+  const [ip, prefixStr] = parts;
   if (!validateIP(version, ip)) throw new Error('Invalid CIDR base IP.');
-  const prefix = Number(prefixStr);
   const maxPrefix = version === 'ipv4' ? 32 : 128;
+  if (!/^\d+$/.test(prefixStr)) {
+    throw new Error(`Invalid prefix. Must be 0-${maxPrefix}.`);
+  }
+  const prefix = Number(prefixStr);
   if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
     throw new Error(`Invalid prefix. Must be 0-${maxPrefix}.`);
   }
@@ -101,7 +121,10 @@ export function generateInCidr(version, cidr, count) {
     const hostBits = 32 - prefix;
     const mask = hostBits === 32 ? 0 : (0xffffffff << hostBits) >>> 0;
     const network = (base & mask) >>> 0;
-    const space = hostBits >= 31 ? (hostBits === 31 ? 2 : 1) : Math.pow(2, hostBits);
+    const space = Math.pow(2, hostBits);
+    if (count > space) {
+      throw new Error(`CIDR /${prefix} only contains ${space} address${space === 1 ? '' : 'es'}, cannot generate ${count} unique addresses.`);
+    }
     while (accepted.size < count && attempts < maxAttempts) {
       attempts += 1;
       const offset = hostBits === 0 ? 0 : Math.floor(Math.random() * space);
@@ -116,7 +139,10 @@ export function generateInCidr(version, cidr, count) {
     const allOnes = (1n << 128n) - 1n;
     const mask = hostBits === 0 ? allOnes : allOnes ^ ((1n << BigInt(hostBits)) - 1n);
     const network = base & mask;
-    const space = hostBits > 62 ? null : 1n << BigInt(hostBits);
+    const space = hostBits > 52 ? null : 1n << BigInt(hostBits);
+    if (space !== null && BigInt(count) > space) {
+      throw new Error(`CIDR /${prefix} only contains ${space} address${space === 1n ? '' : 'es'}, cannot generate ${count} unique addresses.`);
+    }
     while (accepted.size < count && attempts < maxAttempts) {
       attempts += 1;
       let offset;
@@ -147,16 +173,29 @@ function ipv4ToInt(ip) {
   return (((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3]) >>> 0;
 }
 
+function normalizeIPv6Parts(segment) {
+  if (!segment) return [];
+  const raw = segment.split(':');
+  const last = raw[raw.length - 1];
+  if (last && last.includes('.')) {
+    const v4 = ipv4ToInt(last);
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    raw.splice(raw.length - 1, 1, hi, lo);
+  }
+  return raw;
+}
+
 function expandIPv6(ip) {
   if (ip.includes('::')) {
     const [left, right] = ip.split('::');
-    const leftParts = left ? left.split(':') : [];
-    const rightParts = right ? right.split(':') : [];
+    const leftParts = normalizeIPv6Parts(left);
+    const rightParts = normalizeIPv6Parts(right);
     const missing = 8 - leftParts.length - rightParts.length;
     const middle = Array(Math.max(0, missing)).fill('0');
     return [...leftParts, ...middle, ...rightParts].map((p) => p.padStart(4, '0'));
   }
-  return ip.split(':').map((p) => p.padStart(4, '0'));
+  return normalizeIPv6Parts(ip).map((p) => p.padStart(4, '0'));
 }
 
 function ipv6ToBigInt(ip) {
@@ -198,10 +237,10 @@ function inV4Range(ip, range) {
 
 function inV6Range(ip, range) {
   if (range === 'any') return true;
-  if (ip === '::1') {
-    return range === 'loopback' || range === 'any';
-  }
   const value = ipv6ToBigInt(ip);
+  if (value === 1n) {
+    return range === 'loopback';
+  }
   const isLinkLocal = (value >> 118n) === 0x3fan;
   const isUniqueLocal = (value >> 121n) === 0x7en;
   const isMulticast = (value >> 120n) === 0xffn;

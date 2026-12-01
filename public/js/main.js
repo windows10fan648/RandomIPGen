@@ -1,6 +1,8 @@
 (() => {
   const versionButtons = document.querySelectorAll('.toggle-btn');
   const countInput = document.getElementById('count');
+  const countError = document.getElementById('countError');
+  const presetButtons = document.querySelectorAll('.preset-btn');
   const rangeSelect = document.getElementById('range');
   const rangeHint = document.getElementById('rangeHint');
   const portsToggle = document.getElementById('portsToggle');
@@ -8,8 +10,12 @@
   const exportCsvBtn = document.getElementById('exportCsvBtn');
   const historyBox = document.getElementById('history');
   const historyList = document.getElementById('historyList');
+  const clearHistoryBtn = document.getElementById('clearHistoryBtn');
   const generateBtn = document.getElementById('generateBtn');
   const resultsList = document.getElementById('resultsList');
+  const resultsFilterWrap = document.getElementById('resultsFilterWrap');
+  const resultsFilter = document.getElementById('resultsFilter');
+  const filterCount = document.getElementById('filterCount');
   const emptyState = document.getElementById('emptyState');
   const globalControls = document.getElementById('globalControls');
   const copyAllBtn = document.getElementById('copyAllBtn');
@@ -53,21 +59,53 @@
 
   const RANGE_HINTS = {
     any: 'Any random address.',
-    private: 'Private ranges (RFC1918).',
-    public: 'Likely public (excludes special ranges).',
+    private: 'Private ranges (RFC 1918).',
+    public: 'Publicly routable (excludes reserved ranges).',
     loopback: 'Loopback (127.0.0.0/8).',
-    'link-local': 'Link-local (169.254.0.0/16 / fe80::/10).',
+    'link-local': 'Link-local (169.254.0.0/16 or fe80::/10).',
     multicast: 'Multicast addresses.',
     global: 'Global unicast (2000::/3).',
     'unique-local': 'Unique local (fc00::/7).',
   };
+
   let selectedVersion = 'ipv4';
+  let currentRange = 'any';
   let addresses = [];
   let ports = [];
   let generating = false;
 
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (e) {}
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('Copy failed');
+  }
+
+  function flashButtonCopied(btn, duration = 1200) {
+    const original = btn.dataset.label || btn.textContent;
+    btn.dataset.label = original;
+    btn.textContent = 'Copied!';
+    btn.classList.add('copied');
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = original;
+      btn.classList.remove('copied');
+    }, duration);
+  }
+
   function updatePortsToggleState() {
-    // Ports supported for both IPv4 and IPv6 (IPv6 uses brackets).
     portsToggle.disabled = false;
   }
 
@@ -86,10 +124,26 @@
     updateRangeHint();
   }
 
+  function syncVersionButtons(version) {
+    versionButtons.forEach((b) => {
+      const active = b.dataset.version === version;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function syncPresetButtons() {
+    const raw = countInput.value.trim();
+    presetButtons.forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.count === raw);
+    });
+  }
+
   rangeSelect.addEventListener('change', () => {
     updateRangeHint();
     saveSettings();
   });
+
   populateRanges(selectedVersion);
   updatePortsToggleState();
 
@@ -98,17 +152,20 @@
     const saved = JSON.parse(localStorage.getItem('ripSettings') || '{}');
     if (saved.version === 'ipv4' || saved.version === 'ipv6') {
       selectedVersion = saved.version;
-      versionButtons.forEach((b) => {
-        const active = b.dataset.version === selectedVersion;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
+      syncVersionButtons(selectedVersion);
       populateRanges(selectedVersion);
       updatePortsToggleState();
     }
-    if (typeof saved.count === 'number') countInput.value = saved.count;
-    if (saved.range) rangeSelect.value = saved.range;
-    if (typeof saved.ports === 'boolean') portsToggle.checked = saved.ports;
+    if (typeof saved.count === 'number' && Number.isInteger(saved.count) && saved.count >= 1 && saved.count <= 100) {
+      countInput.value = saved.count;
+    }
+    if (saved.range && RANGES[selectedVersion].includes(saved.range)) {
+      rangeSelect.value = saved.range;
+      updateRangeHint();
+    }
+    if (typeof saved.ports === 'boolean') {
+      portsToggle.checked = saved.ports;
+    }
   } catch (e) {}
 
   function saveSettings() {
@@ -130,12 +187,39 @@
     }
   }
 
-  function saveHistory(version, addresses, portsArr) {
+  function saveHistory(version, range, addrList, portsArr) {
     try {
       const history = loadHistory();
-      history.unshift({ version, addresses: addresses.slice(), ports: portsArr.slice(), ts: Date.now() });
+      history.unshift({
+        version,
+        range: range || 'any',
+        addresses: addrList.slice(),
+        ports: portsArr.slice(),
+        ts: Date.now(),
+      });
       localStorage.setItem('ripHistory', JSON.stringify(history.slice(0, 5)));
     } catch (e) {}
+  }
+
+  function formatRelativeTime(ts) {
+    if (!ts) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    return new Date(ts).toLocaleDateString();
+  }
+
+  function formatHistoryText(entry) {
+    const includePorts = portsToggle.checked && Array.isArray(entry.ports) && entry.ports.length === entry.addresses.length;
+    return entry.addresses
+      .map((ip, i) => {
+        if (!includePorts || !entry.ports[i]) return ip;
+        return entry.version === 'ipv6' ? `[${ip}]:${entry.ports[i]}` : `${ip}:${entry.ports[i]}`;
+      })
+      .join('\n');
   }
 
   function renderHistory() {
@@ -143,29 +227,76 @@
     const history = loadHistory();
     if (history.length === 0) {
       historyBox.hidden = true;
+      historyList.innerHTML = '';
       return;
     }
     historyBox.hidden = false;
     historyList.innerHTML = '';
-    history.forEach((h, idx) => {
+    history.forEach((h) => {
+      if (!Array.isArray(h.addresses) || h.addresses.length === 0) return;
       const li = document.createElement('li');
       li.className = 'history-item';
+
       const label = document.createElement('span');
-      label.textContent = `${h.version.toUpperCase()} · ${h.addresses.length} addresses`;
-      const btn = document.createElement('button');
-      btn.className = 'copy-btn';
-      btn.type = 'button';
-      btn.textContent = 'Copy';
-      btn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(h.addresses.join('\\n'));
-          btn.textContent = 'Copied!';
-          setTimeout(() => (btn.textContent = 'Copy'), 1200);
-        } catch (e) {}
+      label.className = 'history-meta';
+      const rangePart = h.range ? ` · ${h.range}` : '';
+      const timePart = h.ts ? ` · ${formatRelativeTime(h.ts)}` : '';
+      label.textContent = `${String(h.version || 'ipv4').toUpperCase()} · ${h.addresses.length} IPs${rangePart}${timePart}`;
+
+      const actions = document.createElement('div');
+      actions.className = 'history-actions';
+
+      const loadBtn = document.createElement('button');
+      loadBtn.className = 'copy-btn';
+      loadBtn.type = 'button';
+      loadBtn.textContent = 'Load';
+      loadBtn.addEventListener('click', () => {
+        selectedVersion = h.version === 'ipv6' ? 'ipv6' : 'ipv4';
+        currentRange = h.range || 'any';
+        syncVersionButtons(selectedVersion);
+        populateRanges(selectedVersion);
+        if (RANGES[selectedVersion].includes(currentRange)) {
+          rangeSelect.value = currentRange;
+          updateRangeHint();
+        }
+        addresses = h.addresses.slice();
+        ports = Array.isArray(h.ports) && h.ports.length === addresses.length
+          ? h.ports.slice()
+          : addresses.map(() => randomPort());
+        if (resultsFilter) resultsFilter.value = '';
+        renderResults();
+        showToast(`Loaded ${addresses.length} addresses from history`, 'success');
       });
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'copy-btn';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await copyToClipboard(formatHistoryText(h));
+          flashButtonCopied(copyBtn);
+          showToast('Copied batch from history', 'success');
+        } catch (e) {
+          showToast('Copy failed', 'error');
+        }
+      });
+
+      actions.appendChild(loadBtn);
+      actions.appendChild(copyBtn);
       li.appendChild(label);
-      li.appendChild(btn);
+      li.appendChild(actions);
       historyList.appendChild(li);
+    });
+  }
+
+  if (clearHistoryBtn) {
+    clearHistoryBtn.addEventListener('click', () => {
+      try {
+        localStorage.removeItem('ripHistory');
+      } catch (e) {}
+      renderHistory();
+      showToast('History cleared', 'success');
     });
   }
 
@@ -201,6 +332,7 @@
 
   function validateCount() {
     const raw = countInput.value.trim();
+    if (!raw) return null;
     const n = Number(raw);
     if (!Number.isInteger(n) || n < 1 || n > 100) {
       return null;
@@ -210,15 +342,18 @@
 
   versionButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
-      versionButtons.forEach((b) => {
-        b.classList.remove('active');
-        b.setAttribute('aria-pressed', 'false');
-      });
-      btn.classList.add('active');
-      btn.setAttribute('aria-pressed', 'true');
       selectedVersion = btn.dataset.version;
+      syncVersionButtons(selectedVersion);
       populateRanges(selectedVersion);
       updatePortsToggleState();
+      saveSettings();
+    });
+  });
+
+  presetButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      countInput.value = btn.dataset.count;
+      updateGenerateButton();
       saveSettings();
     });
   });
@@ -226,7 +361,9 @@
   function updateGenerateButton() {
     const v = validateCount();
     const invalid = v === null;
-    countInput.style.borderColor = invalid ? '#ff6b6b' : '';
+    countInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    if (countError) countError.hidden = !invalid;
+    syncPresetButtons();
     generateBtn.disabled = invalid || generating;
     const hasResults = addresses.length > 0;
     regenerateBtn.disabled = invalid || generating || !hasResults;
@@ -237,18 +374,26 @@
     saveSettings();
   });
 
-  // saveSettings already called in range change handler above
-
   portsToggle.addEventListener('change', () => {
     renderResults();
     saveSettings();
   });
 
+  if (resultsFilter) {
+    resultsFilter.addEventListener('input', () => {
+      renderResults();
+    });
+  }
+
   if (copyJsonlBtn) {
     copyJsonlBtn.addEventListener('click', async () => {
       if (addresses.length === 0) return;
       try {
-        await navigator.clipboard.writeText(addresses.map((a, i) => JSON.stringify({ ip: a, port: portsToggle.checked ? ports[i] : null })).join('\\n'));
+        const jsonl = addresses
+          .map((a, i) => JSON.stringify({ ip: a, port: portsToggle.checked ? ports[i] : null }))
+          .join('\n');
+        await copyToClipboard(jsonl);
+        flashButtonCopied(copyJsonlBtn);
         showToast('Copied JSONL', 'success');
       } catch (e) {
         showToast('Copy failed', 'error');
@@ -263,7 +408,7 @@
       addresses.forEach((a, i) => {
         rows.push(`${a},${portsToggle.checked ? ports[i] : ''}`);
       });
-      const blob = new Blob([rows.join('\\n') + '\\n'], { type: 'text/csv' });
+      const blob = new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -282,10 +427,12 @@
       e.preventDefault();
       generate();
     }
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && addresses.length > 0) {
       addresses = [];
       ports = [];
+      if (resultsFilter) resultsFilter.value = '';
       renderResults();
+      showToast('Results cleared');
     }
   });
 
@@ -296,44 +443,82 @@
       resultsList.hidden = true;
       globalControls.hidden = true;
       totalCount.hidden = true;
+      if (resultsFilterWrap) resultsFilterWrap.hidden = true;
       resultsMeta.textContent = 'No addresses generated yet.';
       versionBadge.hidden = true;
       updateGenerateButton();
       return;
     }
+
     emptyState.hidden = true;
     resultsList.hidden = false;
     globalControls.hidden = false;
     totalCount.hidden = false;
+    if (resultsFilterWrap) resultsFilterWrap.hidden = false;
 
-    addresses.forEach((addr, i) => {
+    const query = resultsFilter ? resultsFilter.value.trim().toLowerCase() : '';
+    let visibleCount = 0;
+
+    addresses.forEach((_addr, i) => {
+      const formatted = displayAddress(i);
+      if (query && !formatted.toLowerCase().includes(query)) return;
+      visibleCount += 1;
+
       const li = document.createElement('li');
       li.className = 'result-item';
+
+      const left = document.createElement('div');
+      left.className = 'result-left';
+
+      const idx = document.createElement('span');
+      idx.className = 'result-index';
+      idx.textContent = String(i + 1).padStart(2, '0');
+
       const code = document.createElement('code');
       code.className = 'result-addr';
-      code.textContent = displayAddress(i);
+      code.textContent = formatted;
+
+      left.appendChild(idx);
+      left.appendChild(code);
+
       const btn = document.createElement('button');
       btn.className = 'copy-btn';
       btn.type = 'button';
       btn.textContent = 'Copy';
       btn.addEventListener('click', async () => {
         try {
-          await navigator.clipboard.writeText(displayAddress(i));
-          btn.textContent = 'Copied!';
-          setTimeout(() => (btn.textContent = 'Copy'), 1200);
+          await copyToClipboard(formatted);
+          flashButtonCopied(btn);
           showToast('Copied to clipboard', 'success');
         } catch (e) {
           showToast('Copy failed', 'error');
         }
       });
-      li.appendChild(code);
+
+      li.appendChild(left);
       li.appendChild(btn);
       resultsList.appendChild(li);
     });
 
+    if (query && visibleCount === 0) {
+      const emptyFilter = document.createElement('li');
+      emptyFilter.className = 'result-item';
+      emptyFilter.innerHTML = '<span class="muted">No addresses match the filter.</span>';
+      resultsList.appendChild(emptyFilter);
+    }
+
+    if (filterCount) {
+      if (query) {
+        filterCount.hidden = false;
+        filterCount.textContent = `${visibleCount} of ${addresses.length}`;
+      } else {
+        filterCount.hidden = true;
+      }
+    }
+
     resultsMeta.textContent = `${addresses.length} address${addresses.length === 1 ? '' : 'es'} generated.`;
     versionBadge.hidden = false;
-    versionBadge.textContent = selectedVersion === 'ipv4' ? 'IPv4' : 'IPv6';
+    versionBadge.textContent = `${selectedVersion === 'ipv4' ? 'IPv4' : 'IPv6'} · ${currentRange || rangeSelect.value}`;
     totalCount.textContent = `Total generated: ${addresses.length}`;
     updateGenerateButton();
   }
@@ -348,10 +533,11 @@
     }
 
     setLoading(true);
-    // Show loading skeleton
+    if (resultsFilterWrap) resultsFilterWrap.hidden = true;
     if (resultsList) {
       resultsList.innerHTML = '';
-      for (let i = 0; i < 5; i++) {
+      const skeletonCount = Math.min(count, 8);
+      for (let i = 0; i < skeletonCount; i++) {
         const li = document.createElement('li');
         li.className = 'result-item skeleton';
         li.innerHTML = '<span class="result-addr skeleton-bar"></span>';
@@ -360,11 +546,13 @@
       resultsList.hidden = false;
       emptyState.hidden = true;
     }
+
     try {
+      const requestedRange = rangeSelect.value;
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: selectedVersion, count, range: rangeSelect.value }),
+        body: JSON.stringify({ version: selectedVersion, count, range: requestedRange }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -373,13 +561,12 @@
       addresses = Array.isArray(data.addresses) ? data.addresses : [];
       ports = addresses.map(() => randomPort());
       selectedVersion = data.version || selectedVersion;
-      if (data.range) {
-        // keep dropdown in sync if server normalized
-      }
+      currentRange = data.range || requestedRange;
+      if (resultsFilter) resultsFilter.value = '';
       renderResults();
-      saveHistory(selectedVersion, addresses, ports);
+      saveHistory(selectedVersion, currentRange, addresses, ports);
       renderHistory();
-      showToast(`Generated ${addresses.length} addresses`, 'success');
+      showToast(`Generated ${addresses.length} address${addresses.length === 1 ? '' : 'es'}`, 'success');
     } catch (err) {
       renderResults();
       showToast(err.message || 'Failed to generate addresses.', 'error');
@@ -398,10 +585,8 @@
   copyAllBtn.addEventListener('click', async () => {
     if (addresses.length === 0) return;
     try {
-      await navigator.clipboard.writeText(displayList().join('\n'));
-      const original = copyAllBtn.textContent;
-      copyAllBtn.textContent = 'Copied!';
-      setTimeout(() => (copyAllBtn.textContent = original), 1200);
+      await copyToClipboard(displayList().join('\n'));
+      flashButtonCopied(copyAllBtn);
       showToast('All addresses copied', 'success');
     } catch (e) {
       showToast('Copy failed', 'error');
@@ -410,7 +595,7 @@
 
   downloadBtn.addEventListener('click', () => {
     if (addresses.length === 0) return;
-    const blob = new Blob([displayList().join('\n') + '\n'], { type: 'text/plain' });
+    const blob = new Blob([displayList().join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

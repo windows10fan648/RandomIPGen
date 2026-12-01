@@ -1,10 +1,11 @@
 <%- include('partials/header') %>
 <main class="container">
-  <section class="card">
+  <section class="card prose-card">
     <h1>Privacy Policy</h1>
     <p>RandomIPGen does not collect, store, or share personal data. Generated IP addresses are created server-side on demand and are not logged with user identifiers.</p>
+    <p>Recent generation history and generator preferences are stored locally in your browser via <code>localStorage</code> and can be cleared at any time.</p>
     <p>Basic request metadata (such as IP address) may be used temporarily for rate limiting and abuse prevention.</p>
-    <p><a href="/">Back to generator</a></p>
+    <p class="prose-back"><a href="/">Back to generator</a></p>
   </section>
 </main>
 <%- include('partials/footer') %>

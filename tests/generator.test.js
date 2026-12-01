@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { RandomIPv4, RandomIPv6 } = require('random-ip-gen');
-import { generateAddresses, isValidVersion, isValidCount } from '../generator.js';
+import { generateAddresses, isValidVersion, isValidCount, generateInCidr, classifyIP } from '../generator.js';
 
 test('isValidVersion accepts ipv4 and ipv6', () => {
   assert.equal(isValidVersion('ipv4'), true);
@@ -75,4 +75,35 @@ test('duplicate prevention within batches', () => {
 test('package validate rejects garbage', () => {
   assert.equal(RandomIPv4.validate('not-an-ip'), false);
   assert.equal(RandomIPv6.validate('not-an-ip'), false);
+});
+
+test('generateInCidr supports /0, /24, /32 IPv4 and /64 IPv6', () => {
+  const full = generateInCidr('ipv4', '0.0.0.0/0', 10);
+  assert.equal(full.length, 10);
+  assert.equal(new Set(full).size, 10);
+
+  const slash24 = generateInCidr('ipv4', '192.168.42.0/24', 5);
+  assert.equal(slash24.length, 5);
+  for (const ip of slash24) {
+    assert.match(ip, /^192\.168\.42\./);
+  }
+
+  const single = generateInCidr('ipv4', '10.1.2.3/32', 1);
+  assert.deepEqual(single, ['10.1.2.3']);
+
+  const v6 = generateInCidr('ipv6', '2001:db8::/64', 5);
+  assert.equal(v6.length, 5);
+  for (const ip of v6) {
+    assert.equal(isIP(ip), 6);
+    assert.equal(classifyIP('ipv6', ip).global, true);
+  }
+
+  assert.throws(() => generateInCidr('ipv4', '192.168.1.0/30', 5), /only contains 4 addresses/);
+  assert.throws(() => generateInCidr('ipv4', '192.168.1.0/', 1), /Invalid prefix/);
+});
+
+test('classifyIP handles uncompressed IPv6 loopback and IPv4-mapped IPv6', () => {
+  assert.equal(classifyIP('ipv6', '0:0:0:0:0:0:0:1').loopback, true);
+  assert.ok(classifyIP('ipv6', '::ffff:192.0.2.1'));
+  assert.equal(classifyIP('ipv4', '192.168.1.1/99'), null);
 });

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { generateAddresses, isValidVersion, isValidCount, isValidRange, allowedRanges } from './generator.js';
-import { handleMcpRequest } from './mcp.js';
+import { handleMcpPayload } from './mcp.js';
 import { isDbEnabled } from './db.js';
 import * as auth from './auth.js';
 
@@ -81,10 +81,10 @@ app.use(express.urlencoded({ extended: true }));
 // Static assets (used for local development; Vercel serves public/ directly)
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Basic security headers
+// Basic security headers & template locals
 app.use((req, res, next) => {
+  res.locals.currentPath = req.path;
   res.set('X-Content-Type-Options', 'nosniff');
-  res.set('X-Frame-Options', 'DENY');
   res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   next();
@@ -110,6 +110,7 @@ app.get('/tablet', (_req, res) => {
 
 // Home with automatic device detection
 app.get('/', (req, res) => {
+  res.set('Vary', 'User-Agent');
   const device = detectDevice(req.headers['user-agent']);
   if (device === 'mobile') return res.redirect('/mobile');
   if (device === 'tablet') return res.redirect('/tablet');
@@ -196,40 +197,36 @@ async function resolveMcpUser(req) {
   return auth.resolveUserByAccessToken(m[1].trim());
 }
 
-// MCP Streamable HTTP endpoint
-app.post('/mcp', async (req, res) => {
+function setMcpCors(res) {
   res.set('Access-Control-Allow-Origin', '*');
   res.set('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS');
-  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version');
   res.set('Cache-Control', 'no-store');
+}
+
+// MCP Streamable HTTP endpoint
+app.post('/mcp', async (req, res) => {
+  setMcpCors(res);
   const user = await resolveMcpUser(req).catch(() => null);
-  const ctx = { user };
-  const body = req.body;
-
-  if (Array.isArray(body)) {
-    const results = (await Promise.all(body.map((r) => handleMcpRequest(r, ctx)))).filter((r) => r !== null);
-    return res.status(200).json(results);
+  const outcome = await handleMcpPayload(req.body, { user });
+  if (outcome.body === null) {
+    return res.status(outcome.status).end();
   }
-
-  const result = await handleMcpRequest(body, ctx);
-  if (result === null) {
-    return res.status(202).end();
-  }
-  return res.status(200).json(result);
+  return res.status(outcome.status).json(outcome.body);
 });
 
 app.options('/mcp', (_req, res) => {
-  res.set('Access-Control-Allow-Origin', '*');
-  res.set('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS');
-  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  setMcpCors(res);
   res.status(204).end();
 });
 
 app.get('/mcp', (_req, res) => {
-  res.status(405).set('Allow', 'POST, DELETE').json({ error: 'Method not allowed. Use POST.' });
+  setMcpCors(res);
+  res.status(405).set('Allow', 'POST, DELETE, OPTIONS').json({ error: 'Method not allowed. Use POST.' });
 });
 
 app.delete('/mcp', (_req, res) => {
+  setMcpCors(res);
   res.status(204).end();
 });
 
@@ -400,7 +397,7 @@ app.post('/oauth/register', async (req, res) => {
 
 // Login and registration pages
 function safeNextPath(value) {
-  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : '/';
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\') ? value : '/';
 }
 
 app.get('/login', (req, res) => {
@@ -420,6 +417,12 @@ app.get('/register', (req, res) => {
 app.post('/login', authRateLimiter, async (req, res) => {
   const { email, password } = req.body || {};
   const next = safeNextPath(req.body?.next);
+  if (!isDbEnabled()) {
+    return res.status(503).render('login', {
+      title: 'Login - RandomIPGen', device: 'desktop', next,
+      confirmation: false, error: 'Account sign-in is not configured on this deployment.',
+    });
+  }
   try {
     const session = await auth.signIn(typeof email === 'string' ? email.trim().toLowerCase() : email, password);
     auth.setSessionCookies(res, session);
@@ -436,6 +439,12 @@ app.post('/login', authRateLimiter, async (req, res) => {
 app.post('/register', authRateLimiter, async (req, res) => {
   const { username, email, password } = req.body || {};
   const next = safeNextPath(req.body?.next);
+  if (!isDbEnabled()) {
+    return res.status(503).render('register', {
+      title: 'Register - RandomIPGen', device: 'desktop', next,
+      error: 'Account registration is not configured on this deployment.',
+    });
+  }
   if (!validSignup({ username, email, password })) {
     return res.status(400).render('register', {
       title: 'Register - RandomIPGen', device: 'desktop', next,
@@ -575,9 +584,9 @@ app.use((err, req, res, _next) => {
 
 // Local startup only
 if (!process.env.VERCEL) {
-  const port = process.env.PORT || 3000;
-  app.listen(port, () => {
-    console.log(`RandomIPGen running at http://localhost:${port}`);
+  const port = Number(process.env.PORT) || 3000;
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`RandomIPGen running at http://0.0.0.0:${port}`);
   });
 }
 
