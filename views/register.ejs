@@ -2,30 +2,44 @@
 
 <main class="container">
   <section class="card auth-card">
-    <h1>Register</h1>
-    <p class="muted auth-subtitle">Create an account to sync IP generation history.</p>
-    <% if (typeof error !== 'undefined' && error) { %>
-      <div class="alert alert-error" role="alert"><%= error %></div>
+    <% if (typeof user !== 'undefined' && user) { %>
+      <h1>Account</h1>
+      <div class="alert alert-info" role="status">
+        You are already signed in as <strong>@<%= user.username || user.email %></strong><% if (user.email && user.username && user.email !== user.username) { %> (<%= user.email %>)<% } %>.
+      </div>
+      <div class="auth-actions">
+        <a class="btn btn-primary btn-block" href="<%= typeof next !== 'undefined' ? next : '/' %>">Go to generator</a>
+        <form method="POST" action="/logout">
+          <input type="hidden" name="next" value="/register" />
+          <button class="btn btn-secondary btn-block" type="submit">Logout</button>
+        </form>
+      </div>
+    <% } else { %>
+      <h1>Register</h1>
+      <p class="muted auth-subtitle">Create an account to sync IP generation history.</p>
+      <% if (typeof error !== 'undefined' && error) { %>
+        <div class="alert alert-error" role="alert"><%= error %></div>
+      <% } %>
+      <form class="auth-form" method="POST" action="/register">
+        <input type="hidden" name="next" value="<%= typeof next !== 'undefined' ? next : '/' %>" />
+        <div class="field">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="32" pattern="[a-zA-Z0-9_.-]+" placeholder="dev_user" required />
+          <small class="muted">2–32 characters (letters, numbers, <code>_</code>, <code>.</code>, <code>-</code>)</small>
+        </div>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required />
+          <small class="muted">At least 8 characters</small>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Register</button>
+      </form>
+      <p class="muted auth-switch">Already have an account? <a href="/login?next=<%= encodeURIComponent(typeof next !== 'undefined' ? next : '/') %>">Login</a></p>
     <% } %>
-    <form class="auth-form" method="POST" action="/register">
-      <input type="hidden" name="next" value="<%= typeof next !== 'undefined' ? next : '/' %>" />
-      <div class="field">
-        <label for="username">Username</label>
-        <input id="username" name="username" type="text" autocomplete="username" minlength="2" maxlength="32" pattern="[a-zA-Z0-9_.-]+" placeholder="dev_user" required />
-        <small class="muted">2–32 characters (letters, numbers, <code>_</code>, <code>.</code>, <code>-</code>)</small>
-      </div>
-      <div class="field">
-        <label for="email">Email</label>
-        <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
-      </div>
-      <div class="field">
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required />
-        <small class="muted">At least 8 characters</small>
-      </div>
-      <button class="btn btn-primary btn-block" type="submit">Register</button>
-    </form>
-    <p class="muted auth-switch">Already have an account? <a href="/login?next=<%= encodeURIComponent(typeof next !== 'undefined' ? next : '/') %>">Login</a></p>
   </section>
 </main>
 

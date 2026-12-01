@@ -195,3 +195,34 @@ test('mcp tools validate parameters and format ipv6 ports properly', async () =>
   assert.equal(bulkPayload.validCount, 2);
   assert.equal(bulkPayload.invalidCount, 1);
 });
+
+test('logout clears cookies and redirects safely, and cookie flags follow protocol', async () => {
+  const loginPage = await fetch(base + '/login');
+  assert.equal(loginPage.status, 200);
+  const loginHtml = await loginPage.text();
+  assert.match(loginHtml, /action="\/login"/);
+
+  const logoutRes = await fetch(base + '/logout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'next=/about',
+    redirect: 'manual',
+  });
+  assert.equal(logoutRes.status, 302);
+  assert.equal(logoutRes.headers.get('location'), '/about');
+  const setCookie = logoutRes.headers.get('set-cookie') || '';
+  assert.match(setCookie, /session=;/);
+  assert.match(setCookie, /Max-Age=0/);
+
+  const { setSessionCookies } = await import('../auth.js');
+  const appended = [];
+  const fakeRes = { append: (_name, val) => appended.push(val) };
+  setSessionCookies(fakeRes, { access_token: 'a', refresh_token: 'r', expires_in: 3600 }, { secure: true, headers: {} });
+  assert.match(appended[0], /SameSite=None; Secure/);
+
+  const localAppended = [];
+  const fakeLocalRes = { append: (_name, val) => localAppended.push(val) };
+  setSessionCookies(fakeLocalRes, { access_token: 'a', refresh_token: 'r', expires_in: 3600 }, { secure: false, headers: {} });
+  assert.match(localAppended[0], /SameSite=Lax/);
+  assert.doesNotMatch(localAppended[0], /Secure/);
+});

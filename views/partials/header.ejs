@@ -24,16 +24,25 @@
     })();
   </script>
 </head>
-<body class="<%= (typeof device !== 'undefined' ? device : 'desktop') %>">
+<body class="<%= (typeof device !== 'undefined' ? device : 'desktop') %>" data-authenticated="<%= (typeof user !== 'undefined' && user) ? 'true' : 'false' %>">
   <% var pathNow = typeof currentPath !== 'undefined' ? currentPath : ''; %>
+  <% var signedInUser = typeof user !== 'undefined' && user ? user : null; %>
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="/">RandomIPGen</a>
       <nav class="nav" aria-label="Main navigation">
         <a href="/" class="<%= (pathNow === '/' || pathNow === '/mobile' || pathNow === '/tablet') ? 'active' : '' %>" <%= (pathNow === '/' || pathNow === '/mobile' || pathNow === '/tablet') ? 'aria-current="page"' : '' %>>Home</a>
         <a href="/about" class="<%= pathNow === '/about' ? 'active' : '' %>" <%= pathNow === '/about' ? 'aria-current="page"' : '' %>>About</a>
-        <a href="/login" class="<%= pathNow === '/login' ? 'active' : '' %>" <%= pathNow === '/login' ? 'aria-current="page"' : '' %>>Login</a>
-        <a href="/register" class="<%= pathNow === '/register' ? 'active' : '' %>" <%= pathNow === '/register' ? 'aria-current="page"' : '' %>>Register</a>
+        <% if (signedInUser) { %>
+          <span class="nav-user" id="navUser" title="<%= signedInUser.email || '' %>"><span class="nav-user-prefix">Signed in as </span><strong>@<%= signedInUser.username || signedInUser.email %></strong></span>
+          <form method="POST" action="/logout" class="logout-form">
+            <input type="hidden" name="next" value="<%= pathNow && pathNow.startsWith('/') ? pathNow : '/' %>" />
+            <button type="submit" class="nav-logout-btn" id="logoutBtn">Logout</button>
+          </form>
+        <% } else { %>
+          <a href="/login" class="<%= pathNow === '/login' ? 'active' : '' %>" <%= pathNow === '/login' ? 'aria-current="page"' : '' %>>Login</a>
+          <a href="/register" class="<%= pathNow === '/register' ? 'active' : '' %>" <%= pathNow === '/register' ? 'aria-current="page"' : '' %>>Register</a>
+        <% } %>
       </nav>
       <div class="header-actions">
         <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle light/dark theme">

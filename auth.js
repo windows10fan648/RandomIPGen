@@ -207,18 +207,29 @@ export function parseCookies(req) {
   return cookies;
 }
 
-export function setSessionCookies(res, session) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  const accessAge = Math.max(60, Number(session.expires_in) || 3600);
-  const refreshAge = 60 * 60 * 24 * 30;
-  res.append('Set-Cookie', `session=${encodeURIComponent(session.access_token)}; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=${accessAge}`);
-  res.append('Set-Cookie', `refresh_token=${encodeURIComponent(session.refresh_token)}; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=${refreshAge}`);
+function isHttpsRequest(req) {
+  if (!req) return process.env.NODE_ENV === 'production';
+  if (req.secure) return true;
+  const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
 }
 
-export function clearSessionCookies(res) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  res.append('Set-Cookie', `session=; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=0`);
-  res.append('Set-Cookie', `refresh_token=; HttpOnly; Path=/; SameSite=Lax${secure}; Max-Age=0`);
+function cookieSecurityAttrs(req) {
+  return isHttpsRequest(req) ? 'SameSite=None; Secure' : 'SameSite=Lax';
+}
+
+export function setSessionCookies(res, session, req = res?.req) {
+  const attrs = cookieSecurityAttrs(req);
+  const accessAge = Math.max(60, Number(session.expires_in) || 3600);
+  const refreshAge = 60 * 60 * 24 * 30;
+  res.append('Set-Cookie', `session=${encodeURIComponent(session.access_token)}; HttpOnly; Path=/; ${attrs}; Max-Age=${accessAge}`);
+  res.append('Set-Cookie', `refresh_token=${encodeURIComponent(session.refresh_token)}; HttpOnly; Path=/; ${attrs}; Max-Age=${refreshAge}`);
+}
+
+export function clearSessionCookies(res, req = res?.req) {
+  const attrs = cookieSecurityAttrs(req);
+  res.append('Set-Cookie', `session=; HttpOnly; Path=/; ${attrs}; Max-Age=0`);
+  res.append('Set-Cookie', `refresh_token=; HttpOnly; Path=/; ${attrs}; Max-Age=0`);
 }
 
 export async function getCurrentUser(req, res) {
@@ -229,10 +240,10 @@ export async function getCurrentUser(req, res) {
   if (!cookies.refresh_token) return null;
   try {
     const session = await refreshSession(cookies.refresh_token);
-    setSessionCookies(res, session);
+    setSessionCookies(res, session, req);
     return session.user || await getAuthUser(session.access_token);
   } catch {
-    clearSessionCookies(res);
+    clearSessionCookies(res, req);
     return null;
   }
 }

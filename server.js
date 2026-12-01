@@ -84,11 +84,27 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Basic security headers & template locals
 app.use((req, res, next) => {
   res.locals.currentPath = req.path;
+  res.locals.user = null;
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
   next();
 });
+
+async function attachPageUser(req, res, next) {
+  if (!isDbEnabled()) return next();
+  const cookies = auth.parseCookies(req);
+  if (!cookies.session && !cookies.refresh_token) return next();
+  res.set('Cache-Control', 'private, no-store');
+  res.set('Vary', 'Cookie, User-Agent');
+  try {
+    const user = await auth.getCurrentUser(req, res);
+    res.locals.user = user ? auth.toPublicUser(user) : null;
+  } catch {
+    res.locals.user = null;
+  }
+  next();
+}
 
 function detectDevice(ua) {
   const agent = ua || '';
@@ -100,32 +116,32 @@ function detectDevice(ua) {
 }
 
 // Device-specific pages
-app.get('/mobile', (_req, res) => {
+app.get('/mobile', attachPageUser, (_req, res) => {
   res.render('mobile', { title: 'RandomIPGen', device: 'mobile' });
 });
 
-app.get('/tablet', (_req, res) => {
+app.get('/tablet', attachPageUser, (_req, res) => {
   res.render('tablet', { title: 'RandomIPGen', device: 'tablet' });
 });
 
 // Home with automatic device detection
-app.get('/', (req, res) => {
-  res.set('Vary', 'User-Agent');
+app.get('/', attachPageUser, (req, res) => {
+  res.set('Vary', 'Cookie, User-Agent');
   const device = detectDevice(req.headers['user-agent']);
   if (device === 'mobile') return res.redirect('/mobile');
   if (device === 'tablet') return res.redirect('/tablet');
   res.render('index', { title: 'RandomIPGen', device: 'desktop' });
 });
 
-app.get('/about', (_req, res) => {
+app.get('/about', attachPageUser, (_req, res) => {
   res.render('about', { title: 'About - RandomIPGen', device: 'desktop' });
 });
 
-app.get('/privacy', (_req, res) => {
+app.get('/privacy', attachPageUser, (_req, res) => {
   res.render('privacy', { title: 'Privacy Policy - RandomIPGen', device: 'desktop' });
 });
 
-app.get('/terms', (_req, res) => {
+app.get('/terms', attachPageUser, (_req, res) => {
   res.render('terms', { title: 'Terms of Service - RandomIPGen', device: 'desktop' });
 });
 
@@ -236,6 +252,9 @@ function authErrorResponse(error, flow) {
     return { status: 403, message: 'Confirm your email address before signing in. Check your inbox for the confirmation link.' };
   }
   if (error.status === 429) return { status: 429, message: 'Too many attempts. Please wait and try again.' };
+  if (flow === 'register' && (error.code === 'email_exists' || error.code === 'user_already_exists' || error.status === 422 || /already.*registered|already.*exists/i.test(error.message || ''))) {
+    return { status: 409, message: 'An account with that email already exists. Try logging in instead.' };
+  }
   if (flow === 'login' && [400, 401].includes(error.status)) {
     return { status: 401, message: 'Invalid email or password.' };
   }
@@ -400,7 +419,7 @@ function safeNextPath(value) {
   return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\') ? value : '/';
 }
 
-app.get('/login', (req, res) => {
+app.get('/login', attachPageUser, (req, res) => {
   res.render('login', {
     title: 'Login - RandomIPGen',
     device: 'desktop',
@@ -410,8 +429,16 @@ app.get('/login', (req, res) => {
   });
 });
 
-app.get('/register', (req, res) => {
+app.get('/register', attachPageUser, (req, res) => {
   res.render('register', { title: 'Register - RandomIPGen', device: 'desktop', next: safeNextPath(req.query.next) });
+});
+
+app.post('/logout', async (req, res) => {
+  const cookies = auth.parseCookies(req);
+  if (cookies.session) await auth.signOut(cookies.session).catch(() => {});
+  auth.clearSessionCookies(res);
+  res.set('Cache-Control', 'no-store');
+  return res.redirect(safeNextPath(req.body?.next || req.query?.next));
 });
 
 app.post('/login', authRateLimiter, async (req, res) => {

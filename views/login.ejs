@@ -2,27 +2,41 @@
 
 <main class="container">
   <section class="card auth-card">
-    <h1>Login</h1>
-    <p class="muted auth-subtitle">Sign in to access saved history and preferences.</p>
-    <% if (typeof error !== 'undefined' && error) { %>
-      <div class="alert alert-error" role="alert"><%= error %></div>
-    <% } %>
-    <% if (typeof confirmation !== 'undefined' && confirmation) { %>
-      <div class="alert alert-info" role="status">Check your email for a confirmation link, then sign in.</div>
-    <% } %>
-    <form class="auth-form" method="POST" action="/login">
-      <input type="hidden" name="next" value="<%= typeof next !== 'undefined' ? next : '/' %>" />
-      <div class="field">
-        <label for="email">Email</label>
-        <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
+    <% if (typeof user !== 'undefined' && user) { %>
+      <h1>Account</h1>
+      <div class="alert alert-info" role="status">
+        You are signed in as <strong>@<%= user.username || user.email %></strong><% if (user.email && user.username && user.email !== user.username) { %> (<%= user.email %>)<% } %>.
       </div>
-      <div class="field">
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <div class="auth-actions">
+        <a class="btn btn-primary btn-block" href="<%= typeof next !== 'undefined' ? next : '/' %>">Go to generator</a>
+        <form method="POST" action="/logout">
+          <input type="hidden" name="next" value="/login" />
+          <button class="btn btn-secondary btn-block" type="submit">Logout</button>
+        </form>
       </div>
-      <button class="btn btn-primary btn-block" type="submit">Login</button>
-    </form>
-    <p class="muted auth-switch">No account? <a href="/register?next=<%= encodeURIComponent(typeof next !== 'undefined' ? next : '/') %>">Register</a></p>
+    <% } else { %>
+      <h1>Login</h1>
+      <p class="muted auth-subtitle">Sign in to access saved history and preferences.</p>
+      <% if (typeof error !== 'undefined' && error) { %>
+        <div class="alert alert-error" role="alert"><%= error %></div>
+      <% } %>
+      <% if (typeof confirmation !== 'undefined' && confirmation) { %>
+        <div class="alert alert-info" role="status">Check your email for a confirmation link, then sign in.</div>
+      <% } %>
+      <form class="auth-form" method="POST" action="/login">
+        <input type="hidden" name="next" value="<%= typeof next !== 'undefined' ? next : '/' %>" />
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required />
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Login</button>
+      </form>
+      <p class="muted auth-switch">No account? <a href="/register?next=<%= encodeURIComponent(typeof next !== 'undefined' ? next : '/') %>">Register</a></p>
+    <% } %>
   </section>
 </main>
 
